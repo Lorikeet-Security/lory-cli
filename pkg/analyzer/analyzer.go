@@ -97,6 +97,15 @@ func AnalyzeRepository(repoPath string) (*AnalysisResult, error) {
 		".cache":       true,
 		"venv":         true,
 		".venv":        true,
+		".config":      true,
+		".local":       true,
+		".cargo":       true,
+		".rustup":      true,
+		".gemini":      true,
+		".npm":         true,
+		".nvm":         true,
+		".gradle":      true,
+		".m2":          true,
 	}
 
 	customIgnore := LoadIgnorePatterns(absPath)

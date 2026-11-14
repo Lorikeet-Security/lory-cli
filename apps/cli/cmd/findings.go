@@ -38,8 +38,15 @@ func RunFindings(args []string) error {
 		if *sevFlag != "" && !strings.EqualFold(string(f.Severity), *sevFlag) {
 			continue
 		}
-		if *statusFlag != "all" && !strings.EqualFold(string(f.Status), *statusFlag) {
-			continue
+		if *statusFlag != "all" {
+			// In vulnerability triage, "open" encompasses both unverified "OPEN" and active "VERIFIED" findings
+			if strings.EqualFold(*statusFlag, "open") {
+				if f.Status != types.StatusOpen && f.Status != types.StatusVerified {
+					continue
+				}
+			} else if !strings.EqualFold(string(f.Status), *statusFlag) {
+				continue
+			}
 		}
 		filtered = append(filtered, f)
 	}

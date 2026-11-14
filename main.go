@@ -9,7 +9,7 @@ import (
 	"github.com/Lorikeet-Security/lory-cli/pkg/tui"
 )
 
-const Version = "1.2.3"
+const Version = "1.2.4"
 
 func printHelp() {
 	tui.PrintBanner()
