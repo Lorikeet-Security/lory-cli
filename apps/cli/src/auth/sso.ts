@@ -127,7 +127,7 @@ function renderCallbackHTML(userDisplay: string): string {
 <body>
   <div class="card">
     <div class="brand-header">
-      <img src="https://lorikeetsecurity.com/images/lorikeet-logo-banner-dark.png" alt="Lorikeet Security" style="height: 38px; width: auto;" />
+      <img src="https://lorikeetsecurity.com/images/lorikeet-logo-banner.png" alt="Lorikeet Security" style="height: 38px; width: auto;" />
     </div>
     <h1>Authentication Successful</h1>
     <div class="user-pill">Logged in as <strong>${safeUser}</strong></div>
@@ -156,7 +156,7 @@ function postForm(urlStr: string, body: string): Promise<{ statusCode: number; b
         'Content-Type': 'application/x-www-form-urlencoded',
         'Content-Length': Buffer.byteLength(body),
         'Accept': 'application/json',
-        'User-Agent': 'Lorikeet-Lory-CLI/1.2.2',
+        'User-Agent': 'Lorikeet-Lory-CLI/1.2.3',
       },
       timeout: 10000,
     };
@@ -192,7 +192,7 @@ function getJson(urlStr: string, token: string): Promise<{ statusCode: number; d
       headers: {
         'Authorization': `Bearer ${token}`,
         'Accept': 'application/json',
-        'User-Agent': 'Lorikeet-Lory-CLI/1.2.2',
+        'User-Agent': 'Lorikeet-Lory-CLI/1.2.3',
       },
       timeout: 8000,
     };

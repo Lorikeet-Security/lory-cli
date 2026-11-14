@@ -176,7 +176,7 @@ const callbackHTMLTemplate = `<!DOCTYPE html>
 <body>
   <div class="card">
     <div class="brand-header">
-      <img src="https://lorikeetsecurity.com/images/lorikeet-logo-banner-dark.png" alt="Lorikeet Security" style="height: 38px; width: auto;" />
+      <img src="https://lorikeetsecurity.com/images/lorikeet-logo-banner.png" alt="Lorikeet Security" style="height: 38px; width: auto;" />
     </div>
     <h1>Authentication Successful</h1>
     <div class="user-pill">Logged in as <strong>{{USER_DISPLAY}}</strong></div>
@@ -212,7 +212,7 @@ func FetchUserInfo(ctx context.Context, baseDomain, accessToken string) (*UserIn
 		}
 		req.Header.Set("Authorization", "Bearer "+accessToken)
 		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "Lorikeet-Lory-CLI/1.2.2")
+		req.Header.Set("User-Agent", "Lorikeet-Lory-CLI/1.2.3")
 
 		resp, err := client.Do(req)
 		if err != nil {
@@ -437,7 +437,7 @@ func ExchangeOAuthCode(ctx context.Context, tokenURL, clientID, code, redirectUR
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "Lorikeet-Lory-CLI/1.2.2")
+	req.Header.Set("User-Agent", "Lorikeet-Lory-CLI/1.2.3")
 
 	client := &http.Client{Timeout: 15 * time.Second}
 	resp, err := client.Do(req)
