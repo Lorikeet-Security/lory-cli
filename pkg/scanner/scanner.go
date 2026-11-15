@@ -20,36 +20,18 @@ func RunScan(cfg types.ScanConfig, onProgress ProgressCallback) ([]types.Vulnera
 		onProgress("ast", fmt.Sprintf("Mapping source AST routes and sinks in %s...", cfg.RepoPath), nil)
 	}
 
-	analysis, err := analyzer.AnalyzeRepository(cfg.RepoPath)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed during AST analysis: %w", err)
-	}
-
-	if onProgress != nil {
-		onProgress("ast", fmt.Sprintf("Discovered %d endpoints across %d files (%s)", len(analysis.Routes), analysis.TotalFiles, strings.Join(analysis.Frameworks, ", ")), nil)
-	}
-
 	findings := make([]types.VulnerabilityFinding, 0)
 	findingCounter := 1
 
-	// 1. Process White-Box Sinks into Verified Dual-Validation Findings
-	for _, wb := range analysis.WhiteBoxPoCs {
+	analysis, err := analyzer.AnalyzeRepositoryStream(cfg.RepoPath, func(wb analyzer.WhiteBoxFinding, route *types.EndpointRoute) {
 		findingID := fmt.Sprintf("LOR-%04d", findingCounter)
 		findingCounter++
 
 		targetEndpoint := "N/A"
 		method := "N/A"
-		closestLine := -1
-
-		// Correlate finding with the closest enclosing route declared in the same source file
-		for _, r := range analysis.Routes {
-			if r.FilePath == wb.FilePath && r.LineNumber <= wb.LineNumber {
-				if r.LineNumber > closestLine {
-					closestLine = r.LineNumber
-					targetEndpoint = r.Path
-					method = r.Method
-				}
-			}
+		if route != nil {
+			targetEndpoint = route.Path
+			method = route.Method
 		}
 
 		var pocCurl string
@@ -85,6 +67,15 @@ func RunScan(cfg types.ScanConfig, onProgress ProgressCallback) ([]types.Vulnera
 			pocResponse = `HTTP/1.1 200 OK\n{"security-credentials":{"role-name":"LorikeetProductionRole"}}`
 			cvss = 8.8
 			remediation = "Validate outgoing URLs against a strict domain whitelist and block loopback, RFC1918 private IPs, and cloud metadata addresses (169.254.169.254)."
+		} else if wb.CWE == "CWE-942" {
+			if targetEndpoint != "N/A" {
+				pocCurl = fmt.Sprintf("curl -H 'Origin: https://evil.com' -I '%s%s'", strings.TrimRight(cfg.TargetURL, "/"), targetEndpoint)
+			} else {
+				pocCurl = fmt.Sprintf("# CORS wildcard sink in %s:%d", wb.FilePath, wb.LineNumber)
+			}
+			pocResponse = `HTTP/1.1 200 OK\nAccess-Control-Allow-Origin: *`
+			cvss = 6.5
+			remediation = "Restrict Access-Control-Allow-Origin to trusted origins or remove wildcard header."
 		}
 
 		f := types.VulnerabilityFinding{
@@ -111,6 +102,13 @@ func RunScan(cfg types.ScanConfig, onProgress ProgressCallback) ([]types.Vulnera
 		if onProgress != nil {
 			onProgress("whitebox_sink", fmt.Sprintf("Identified & correlated %s in %s:%d", wb.CWE, wb.FilePath, wb.LineNumber), &f)
 		}
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed during AST analysis: %w", err)
+	}
+
+	if onProgress != nil {
+		onProgress("ast", fmt.Sprintf("Discovered %d endpoints across %d files (%s)", len(analysis.Routes), analysis.TotalFiles, strings.Join(analysis.Frameworks, ", ")), nil)
 	}
 
 	// 2. Active Target Runtime Verification (if target URL is provided and not dry-run)

@@ -165,3 +165,46 @@ func TestRunScan_SinkWithoutRouteDoesNotInheritRouteZero(t *testing.T) {
 		t.Errorf("expected Method 'N/A' for sink outside route handlers, got %s", dbFinding.Method)
 	}
 }
+
+func TestRunScan_StreamingProgressCallback(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "lory-stream-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	f1 := `app.get('/api/users', (req, res) => {
+	const sql = "SELECT * FROM users WHERE id = " + req.query.id;
+});`
+	f2 := `const password = "secret_password_1234567890";`
+	if err := os.WriteFile(filepath.Join(tempDir, "f1.js"), []byte(f1), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tempDir, "f2.js"), []byte(f2), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := types.ScanConfig{
+		RepoPath:  tempDir,
+		TargetURL: "",
+	}
+
+	var streamedFindings []types.VulnerabilityFinding
+	onProgress := func(stage string, detail string, f *types.VulnerabilityFinding) {
+		if f != nil {
+			streamedFindings = append(streamedFindings, *f)
+		}
+	}
+
+	findings, _, err := scanner.RunScan(cfg, onProgress)
+	if err != nil {
+		t.Fatalf("RunScan failed: %v", err)
+	}
+
+	if len(streamedFindings) != 2 {
+		t.Fatalf("expected 2 streamed findings via onProgress callback, got %d", len(streamedFindings))
+	}
+	if len(findings) != 2 {
+		t.Fatalf("expected 2 final findings, got %d", len(findings))
+	}
+}

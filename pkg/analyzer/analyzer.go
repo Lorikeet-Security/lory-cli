@@ -72,8 +72,15 @@ func isRegexDefinition(line string) bool {
 		strings.HasPrefix(trimmed, "*")
 }
 
+type FindingCallback func(wb WhiteBoxFinding, route *types.EndpointRoute)
+
 // AnalyzeRepository parses source code files to build AST and route maps
 func AnalyzeRepository(repoPath string) (*AnalysisResult, error) {
+	return AnalyzeRepositoryStream(repoPath, nil)
+}
+
+// AnalyzeRepositoryStream parses source code files to build AST and route maps, optionally emitting findings as files are processed
+func AnalyzeRepositoryStream(repoPath string, onFinding FindingCallback) (*AnalysisResult, error) {
 	absPath, err := filepath.Abs(repoPath)
 	if err != nil {
 		return nil, err
@@ -88,24 +95,48 @@ func AnalyzeRepository(repoPath string) (*AnalysisResult, error) {
 	frameworkSet := make(map[string]bool)
 
 	ignoredDirs := map[string]bool{
-		".git":         true,
-		"node_modules": true,
-		"vendor":       true,
-		"dist":         true,
-		"build":        true,
-		".next":        true,
-		".cache":       true,
-		"venv":         true,
-		".venv":        true,
-		".config":      true,
-		".local":       true,
-		".cargo":       true,
-		".rustup":      true,
-		".gemini":      true,
-		".npm":         true,
-		".nvm":         true,
-		".gradle":      true,
-		".m2":          true,
+		".git":          true,
+		"node_modules":  true,
+		"vendor":        true,
+		"dist":          true,
+		"build":         true,
+		".next":         true,
+		".cache":        true,
+		"venv":          true,
+		".venv":         true,
+		".config":       true,
+		".local":        true,
+		".cargo":        true,
+		".rustup":       true,
+		".gemini":       true,
+		".npm":          true,
+		".nvm":          true,
+		".gradle":       true,
+		".m2":           true,
+		".docker":       true,
+		".dotnet":       true,
+		".kube":         true,
+		".ssh":          true,
+		"go":            true,
+		"mod":           true,
+		"target":        true,
+		"__pycache__":    true,
+		".tox":          true,
+		".pytest_cache": true,
+		".mypy_cache":   true,
+		".idea":         true,
+		".vscode":       true,
+	}
+
+	homeDir, _ := os.UserHomeDir()
+	if absPath == homeDir {
+		ignoredDirs["Desktop"] = true
+		ignoredDirs["Documents"] = true
+		ignoredDirs["Downloads"] = true
+		ignoredDirs["Music"] = true
+		ignoredDirs["Pictures"] = true
+		ignoredDirs["Videos"] = true
+		ignoredDirs["Development"] = true
 	}
 
 	customIgnore := LoadIgnorePatterns(absPath)
@@ -147,6 +178,7 @@ func AnalyzeRepository(repoPath string) (*AnalysisResult, error) {
 		}
 
 		lines := strings.Split(content, "\n")
+		// 1. First pass: route extraction for this file
 		for lineIdx, line := range lines {
 			lineNum := lineIdx + 1
 
@@ -206,15 +238,38 @@ func AnalyzeRepository(repoPath string) (*AnalysisResult, error) {
 					})
 				}
 			}
+		}
+
+		// 2. Second pass: vulnerability sink detection for this file
+		for lineIdx, line := range lines {
+			lineNum := lineIdx + 1
 
 			// Vulnerability Sink detection (skip regex definitions, test files, and ignored lines)
 			if isRegexDefinition(line) || IsTestFile(path) || IsLineIgnored(lines, lineNum) {
 				continue
 			}
 
+			emitFinding := func(wb WhiteBoxFinding) {
+				result.WhiteBoxPoCs = append(result.WhiteBoxPoCs, wb)
+				if onFinding != nil {
+					var matchedRoute *types.EndpointRoute
+					closestLine := -1
+					for i := range result.Routes {
+						r := &result.Routes[i]
+						if r.FilePath == relPath && r.LineNumber <= lineNum {
+							if r.LineNumber > closestLine {
+								closestLine = r.LineNumber
+								matchedRoute = r
+							}
+						}
+					}
+					onFinding(wb, matchedRoute)
+				}
+			}
+
 			// Vulnerability Sink: SQL Injection
 			if sqliRegex.MatchString(line) {
-				result.WhiteBoxPoCs = append(result.WhiteBoxPoCs, WhiteBoxFinding{
+				emitFinding(WhiteBoxFinding{
 					Category:    "SQL Injection (Concatenated query)",
 					Description: "Direct user input interpolated into dynamic SQL statement without parameterized query binding",
 					FilePath:    relPath,
@@ -227,7 +282,7 @@ func AnalyzeRepository(repoPath string) (*AnalysisResult, error) {
 
 			// Vulnerability Sink: Command Injection
 			if cmdExecRegex.MatchString(line) {
-				result.WhiteBoxPoCs = append(result.WhiteBoxPoCs, WhiteBoxFinding{
+				emitFinding(WhiteBoxFinding{
 					Category:    "Remote OS Command Injection",
 					Description: "Arbitrary shell execution spawned with unvalidated incoming request arguments",
 					FilePath:    relPath,
@@ -240,7 +295,7 @@ func AnalyzeRepository(repoPath string) (*AnalysisResult, error) {
 
 			// Vulnerability Sink: Hardcoded Credential
 			if hardcodedSecret.MatchString(line) && !strings.Contains(strings.ToLower(path), "test") {
-				result.WhiteBoxPoCs = append(result.WhiteBoxPoCs, WhiteBoxFinding{
+				emitFinding(WhiteBoxFinding{
 					Category:    "Hardcoded Sensitive Credential",
 					Description: "High-entropy secret or API key committed in cleartext source file",
 					FilePath:    relPath,
@@ -253,7 +308,7 @@ func AnalyzeRepository(repoPath string) (*AnalysisResult, error) {
 
 			// Vulnerability Sink: SSRF
 			if ssrfRegex.MatchString(line) {
-				result.WhiteBoxPoCs = append(result.WhiteBoxPoCs, WhiteBoxFinding{
+				emitFinding(WhiteBoxFinding{
 					Category:    "Server-Side Request Forgery (SSRF)",
 					Description: "Server performs outbound network requests to client-controlled URL parameter without IP egress restrictions",
 					FilePath:    relPath,
@@ -266,7 +321,7 @@ func AnalyzeRepository(repoPath string) (*AnalysisResult, error) {
 
 			// Vulnerability Sink: Permissive CORS
 			if corsWildcard.MatchString(line) {
-				result.WhiteBoxPoCs = append(result.WhiteBoxPoCs, WhiteBoxFinding{
+				emitFinding(WhiteBoxFinding{
 					Category:    "Permissive Cross-Origin Resource Sharing (CORS)",
 					Description: "Wildcard Access-Control-Allow-Origin configured allowing cross-domain data exfiltration",
 					FilePath:    relPath,

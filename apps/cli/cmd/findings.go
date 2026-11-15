@@ -3,8 +3,10 @@ package cmd
 import (
 	"flag"
 	"fmt"
+	"os"
 	"strings"
 
+	"github.com/Lorikeet-Security/lory-cli/pkg/retest"
 	"github.com/Lorikeet-Security/lory-cli/pkg/scanner"
 	"github.com/Lorikeet-Security/lory-cli/pkg/tui"
 	"github.com/Lorikeet-Security/lory-cli/pkg/types"
@@ -25,42 +27,39 @@ func RunFindings(args []string) error {
 	if *sevFlag != "" {
 		fmt.Printf(" severity=%s%s%s", tui.ColorYellow, *sevFlag, tui.ColorReset)
 	}
-	fmt.Printf("\n\n")
+	fmt.Printf("\n")
 
-	findings, _, err := scanner.RunScan(types.ScanConfig{RepoPath: *repoFlag}, nil)
-	if err != nil {
-		return err
+	cwd, _ := os.Getwd()
+	homeDir, _ := os.UserHomeDir()
+	if *repoFlag == "." && homeDir != "" && cwd == homeDir {
+		fmt.Printf("%s[Notice]%s Scanning current directory (home folder ~). To target a specific project, pass --repo <path> or cd into the repository.\n", tui.ColorYellow, tui.ColorReset)
 	}
+	fmt.Printf("\n")
 
-	// Filter
-	filtered := make([]types.VulnerabilityFinding, 0)
-	for _, f := range findings {
-		if *sevFlag != "" && !strings.EqualFold(string(f.Severity), *sevFlag) {
-			continue
-		}
-		if *statusFlag != "all" {
-			// In vulnerability triage, "open" encompasses both unverified "OPEN" and active "VERIFIED" findings
-			if strings.EqualFold(*statusFlag, "open") {
-				if f.Status != types.StatusOpen && f.Status != types.StatusVerified {
-					continue
-				}
-			} else if !strings.EqualFold(string(f.Status), *statusFlag) {
-				continue
-			}
-		}
-		filtered = append(filtered, f)
-	}
-
-	if len(filtered) == 0 {
-		fmt.Printf("%s✔ No vulnerabilities matching filter.%s\n\n", tui.ColorGreen, tui.ColorReset)
-		return nil
-	}
-
-	// Print table header
+	// Print table header immediately so findings stream in live underneath
 	fmt.Printf("%-10s %-12s %-8s %-12s %-22s %-20s\n", "ID", "SEVERITY", "CVSS", "CWE", "STATUS", "ENDPOINT")
 	fmt.Println(strings.Repeat("─", 88))
 
-	for _, f := range filtered {
+	streamedCount := 0
+	onProgress := func(stage string, detail string, f *types.VulnerabilityFinding) {
+		if f == nil {
+			return
+		}
+		if *sevFlag != "" && !strings.EqualFold(string(f.Severity), *sevFlag) {
+			return
+		}
+		if *statusFlag != "all" {
+			if strings.EqualFold(*statusFlag, "open") {
+				if f.Status != types.StatusOpen && f.Status != types.StatusVerified {
+					return
+				}
+			} else if !strings.EqualFold(string(f.Status), *statusFlag) {
+				return
+			}
+		}
+
+		streamedCount++
+		retest.RegisterFinding(*f)
 		fmt.Printf("%-10s %-21s %-8.1f %-12s %-31s %-20s\n",
 			f.ID,
 			tui.SeverityBadge(f.Severity),
@@ -71,6 +70,18 @@ func RunFindings(args []string) error {
 		)
 	}
 
-	fmt.Printf("\nUse %slory retest <id>%s to replay verification on any finding.\n\n", tui.ColorCyan, tui.ColorReset)
+	findings, _, err := scanner.RunScan(types.ScanConfig{RepoPath: *repoFlag}, onProgress)
+	if err != nil {
+		return err
+	}
+
+	retest.RegisterFindings(findings)
+
+	if streamedCount == 0 {
+		fmt.Printf("%s✔ No vulnerabilities matching filter.%s\n\n", tui.ColorGreen, tui.ColorReset)
+		return nil
+	}
+
+	fmt.Printf("\nDiscovered %d verified vulnerabilities.\nUse %slory retest <id>%s to replay verification on any finding.\n\n", streamedCount, tui.ColorCyan, tui.ColorReset)
 	return nil
 }
