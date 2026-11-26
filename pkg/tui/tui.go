@@ -2,8 +2,10 @@ package tui
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Lorikeet-Security/lory-cli/pkg/types"
 )
@@ -146,53 +148,71 @@ func Spin(msg string, duration time.Duration) {
 	fmt.Printf("\r%s✔%s %s\n", ColorGreen, ColorReset, msg)
 }
 
-// RenderPLGUpsell outputs a high-converting terminal attribution box upon scan completion
+// TalonFreeSignupURL is where unauthenticated users are sent to open a $0 Talon workspace.
+const TalonFreeSignupURL = "https://lorikeetsecurity.com/talon/signup?tier=free"
+
+var ansiEscape = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+
+// visibleWidth is the number of terminal columns s occupies once ANSI colour codes are removed.
+func visibleWidth(s string) int {
+	return utf8.RuneCountInString(ansiEscape.ReplaceAllString(s, ""))
+}
+
+// plgUpsellLines returns the content rows of the upsell box, without borders.
+func plgUpsellLines(findingCount int, isAuthed bool) []string {
+	header := "  " + ColorBold + ColorWhite + "LORIKEET TALON PTaaS" + ColorReset + " - Automated Security & Auditor Attestation"
+	lines := []string{header, ""}
+
+	switch {
+	case !isAuthed:
+		lines = append(lines,
+			"  * "+ColorBold+"1-Click GitHub PR Fixes"+ColorReset+": Automatically open verified remediation PRs",
+			"  * "+ColorBold+"99.8% Human Attestation"+ColorReset+": OSCP-signed letters for SOC 2 & ISO 27001",
+			"  * "+ColorBold+"Continuous MCP Sync"+ColorReset+": Stream real-time findings to Cursor & Claude Code",
+			"",
+			"  "+ColorYellow+"Connect your free workspace (no credit card):"+ColorReset,
+			"    $ "+ColorGreen+"lory login"+ColorReset,
+			"    or sign up at: "+ColorCyan+TalonFreeSignupURL+ColorReset,
+		)
+	case findingCount > 0:
+		lines = append(lines,
+			"  * "+ColorBold+"Sync to Dashboard"+ColorReset+": View full finding AST & attack graphs online",
+			"  * "+ColorBold+"Request Human Retest"+ColorReset+": Run "+ColorCyan+"lory request-review <id>"+ColorReset+" for senior triage",
+			"  * "+ColorBold+"Full PTaaS Programs"+ColorReset+": Continuous Lory AI starting at $165/mo",
+			"",
+			"  Manage findings online: "+ColorCyan+"https://lorikeetsecurity.com/talon/dashboard"+ColorReset,
+		)
+	default:
+		lines = append(lines,
+			"  * "+ColorGreen+"Clean Code Audit!"+ColorReset+" Embed a live verified security badge in README:",
+			"    $ "+ColorGreen+"lory badge markdown"+ColorReset,
+			"  * Add continuous blocking gates in GitHub Actions:",
+			"    See: "+ColorCyan+"https://lorikeetsecurity.com/talon/dashboard/mcp-docs"+ColorReset,
+		)
+	}
+	return lines
+}
+
+// RenderPLGUpsell outputs a high-converting terminal attribution box upon scan completion.
+// Each row is padded to the widest row's visible width so the right border lines up.
 func RenderPLGUpsell(findingCount int, isAuthed bool, target string) {
-	width := 76
-	topBorder := "+" + strings.Repeat("-", width-2) + "+"
-	bottomBorder := "+" + strings.Repeat("-", width-2) + "+"
-	emptyLine := "|" + strings.Repeat(" ", width-2) + "|"
+	lines := plgUpsellLines(findingCount, isAuthed)
+
+	inner := 0
+	for _, l := range lines {
+		if w := visibleWidth(l); w > inner {
+			inner = w
+		}
+	}
+	inner += 2
+
+	border := ColorCyan + "+" + strings.Repeat("-", inner) + "+" + ColorReset
 
 	fmt.Println()
-	fmt.Printf("%s%s%s\n", ColorCyan, topBorder, ColorReset)
-	fmt.Printf("%s|%s  %s%sLORIKEET TALON PTaaS%s - Automated Security & Auditor Attestation%s%s|%s\n",
-		ColorCyan, ColorReset, ColorBold, ColorWhite, ColorReset, strings.Repeat(" ", 15), ColorCyan, ColorReset)
-	fmt.Printf("%s%s%s\n", ColorCyan, emptyLine, ColorReset)
-
-	if !isAuthed {
-		fmt.Printf("%s|%s  * %s1-Click GitHub PR Fixes%s: Automatically open verified remediation PRs %s%s|%s\n",
-			ColorCyan, ColorReset, ColorBold, ColorReset, strings.Repeat(" ", 7), ColorCyan, ColorReset)
-		fmt.Printf("%s|%s  * %s99.8%% Human Attestation%s: OSCP-signed letters for SOC 2 & ISO 27001%s%s|%s\n",
-			ColorCyan, ColorReset, ColorBold, ColorReset, strings.Repeat(" ", 9), ColorCyan, ColorReset)
-		fmt.Printf("%s|%s  * %sContinuous MCP Sync%s: Stream real-time findings to Cursor & Claude Code%s%s|%s\n",
-			ColorCyan, ColorReset, ColorBold, ColorReset, strings.Repeat(" ", 4), ColorCyan, ColorReset)
-		fmt.Printf("%s%s%s\n", ColorCyan, emptyLine, ColorReset)
-		fmt.Printf("%s|%s  %sConnect your free workspace (no credit card):%s%s%s|%s\n",
-			ColorCyan, ColorReset, ColorYellow, ColorReset, strings.Repeat(" ", 27), ColorCyan, ColorReset)
-		fmt.Printf("%s|%s    $ %slory auth login%s%s%s|%s\n",
-			ColorCyan, ColorReset, ColorGreen, ColorReset, strings.Repeat(" ", 52), ColorCyan, ColorReset)
-		fmt.Printf("%s|%s    or register at: %shttps://lorikeetsecurity.com/talon/signup%s%s%s|%s\n",
-			ColorCyan, ColorReset, ColorCyan, ColorReset, strings.Repeat(" ", 19), ColorCyan, ColorReset)
-	} else if findingCount > 0 {
-		fmt.Printf("%s|%s  * %sSync to Dashboard%s: View full finding AST & attack graphs online      %s%s|%s\n",
-			ColorCyan, ColorReset, ColorBold, ColorReset, strings.Repeat(" ", 5), ColorCyan, ColorReset)
-		fmt.Printf("%s|%s  * %sRequest Human Retest%s: Run %slory request-review <id>%s for senior triage%s%s|%s\n",
-			ColorCyan, ColorReset, ColorBold, ColorReset, ColorCyan, ColorReset, strings.Repeat(" ", 4), ColorCyan, ColorReset)
-		fmt.Printf("%s|%s  * %sFull PTaaS Programs%s: Continuous Lory AI starting at $165/mo        %s%s|%s\n",
-			ColorCyan, ColorReset, ColorBold, ColorReset, strings.Repeat(" ", 5), ColorCyan, ColorReset)
-		fmt.Printf("%s%s%s\n", ColorCyan, emptyLine, ColorReset)
-		fmt.Printf("%s|%s  Manage findings online: %shttps://lorikeetsecurity.com/talon/dashboard%s%s%s|%s\n",
-			ColorCyan, ColorReset, ColorCyan, ColorReset, strings.Repeat(" ", 14), ColorCyan, ColorReset)
-	} else {
-		fmt.Printf("%s|%s  * %sClean Code Audit!%s Embed a live verified security badge in README:     %s%s|%s\n",
-			ColorCyan, ColorReset, ColorGreen, ColorReset, strings.Repeat(" ", 6), ColorCyan, ColorReset)
-		fmt.Printf("%s|%s    $ %slory badge markdown%s%s%s|%s\n",
-			ColorCyan, ColorReset, ColorGreen, ColorReset, strings.Repeat(" ", 49), ColorCyan, ColorReset)
-		fmt.Printf("%s|%s  * Add continuous blocking gates in GitHub Actions:                     %s%s|%s\n",
-			ColorCyan, ColorReset, strings.Repeat(" ", 18), ColorCyan, ColorReset)
-		fmt.Printf("%s|%s    See: %shttps://lorikeetsecurity.com/talon/dashboard/mcp-docs%s%s%s|%s\n",
-			ColorCyan, ColorReset, ColorCyan, ColorReset, strings.Repeat(" ", 16), ColorCyan, ColorReset)
+	fmt.Println(border)
+	for _, l := range lines {
+		pad := strings.Repeat(" ", inner-visibleWidth(l))
+		fmt.Printf("%s|%s%s%s%s|%s\n", ColorCyan, ColorReset, l, pad, ColorCyan, ColorReset)
 	}
-
-	fmt.Printf("%s%s%s\n\n", ColorCyan, bottomBorder, ColorReset)
+	fmt.Printf("%s\n\n", border)
 }
