@@ -24,6 +24,15 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-2b4c7e?style=for-the-badge" alt="Apache 2.0"></a>
 </p>
 
+<p align="center">
+  <img src="docs/demo/demo.gif" alt="lory review finding hardcoded secrets and command injection in a sample app" width="820" />
+</p>
+
+<p align="center">
+  <strong><a href="https://lorikeetsecurity.com/talon/signup?tier=free&utm_source=github&utm_medium=readme&utm_campaign=lory-cli">Get a free Talon workspace</a></strong> (no credit card) &middot;
+  <a href="#model-context-protocol-mcp-setup">Connect Talon MCP to Claude Code or Cursor</a>
+</p>
+
 ---
 
 ## Overview
@@ -60,29 +69,7 @@ Whether run in your terminal, embedded into **Claude Code** and **Cursor** via t
 
 ## Terminal Review Session
 
-```text
-$ lory review .
-
-  LORIKEET SECURITY : Lory Code Reviewer v1.2.5
-  Target: /workspace/api (Go, TypeScript, Python)
-  Rule Pack: OWASP Top 10 + ASVS 4.0.3 (1,969 rules loaded)
-
-  [CRITICAL] SQL Injection via raw query concatenation
-  File:     src/db/queries.ts:42
-  CWE:      CWE-89: Improper Neutralization of Special Elements in SQL Command
-  Snippet:  const res = await db.query(`SELECT * FROM users WHERE id = '${id}'`);
-  Fix:      Use parameterized prepared statements:
-            const res = await db.query('SELECT * FROM users WHERE id = $1', [id]);
-
-  [HIGH] Missing Authentication Gate on Export Endpoint
-  File:     routes/export.py:18
-  CWE:      CWE-306: Missing Authentication for Critical Function
-  Snippet:  @app.route('/api/v1/export', methods=['POST'])
-  Fix:      Add @require_auth decorator to protect sensitive telemetry exports.
-
-  Summary: 2 findings (1 Critical, 1 High, 0 Medium, 0 Low) in 1.4s
-  Run `lory fix` to apply verified patches automatically.
-```
+The recording at the top of this page is a real `lory review .` run against a deliberately vulnerable sample app, on the anonymous tier with no login. Re-record it with [`vhs`](https://github.com/charmbracelet/vhs) from [`docs/demo/demo.tape`](docs/demo/demo.tape).
 
 ---
 
@@ -128,6 +115,8 @@ lory version
 ## Quickstart Guide
 
 ### 1. Authenticate with Talon OAuth SSO
+No account yet? [Create a free Talon workspace](https://lorikeetsecurity.com/talon/signup?tier=free&utm_source=github&utm_medium=readme&utm_campaign=lory-cli) first (no credit card). `lory review` also works without one on the anonymous tier.
+
 Launch secure browser authentication with cryptographic PKCE (S256) loopback:
 
 ```bash
@@ -204,6 +193,10 @@ lory badge --style pill --theme dark --format svg --out lorikeet-badge.svg
 ## Model Context Protocol (MCP) Setup
 
 Arm your AI pair programmers with direct access to Lorikeet Security intelligence.
+
+1. [Create a free Talon workspace](https://lorikeetsecurity.com/talon/signup?tier=free&utm_source=github&utm_medium=readme&utm_campaign=lory-cli) and run `lory login` once.
+2. Add `lory mcp serve` to your editor with one of the configs below.
+3. To use Talon's hosted MCP server instead, [create an MCP token in Talon](https://lorikeetsecurity.com/talon/dashboard/mcp?utm_source=github&utm_medium=readme&utm_campaign=lory-cli).
 
 ### Claude Code Configuration (`~/.claude.json`)
 
