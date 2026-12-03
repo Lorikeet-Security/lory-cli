@@ -4,14 +4,14 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/Lorikeet-Security/lory-cli/pkg/retest"
 )
 
 func TestRunFindings_StatusFilter(t *testing.T) {
-	tempDir, err := os.MkdirTemp("", "lory-findings-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(tempDir)
+	isolateCmdHome(t)
+	t.Cleanup(retest.ClearFindings)
+	tempDir := t.TempDir()
 
 	sampleCode := `app.post('/api/users', (req, res) => {
 	const sql = "SELECT * FROM users WHERE id = " + req.query.id;
@@ -21,18 +21,15 @@ func TestRunFindings_StatusFilter(t *testing.T) {
 	}
 
 	// Should succeed without error
-	err = RunFindings([]string{"--repo", tempDir, "--status", "open"})
-	if err != nil {
+	if err := RunFindings([]string{"--repo", tempDir, "--status", "open"}); err != nil {
 		t.Fatalf("RunFindings with --status open failed: %v", err)
 	}
 
-	err = RunFindings([]string{"--repo", tempDir, "--status", "verified"})
-	if err != nil {
+	if err := RunFindings([]string{"--repo", tempDir, "--status", "verified"}); err != nil {
 		t.Fatalf("RunFindings with --status verified failed: %v", err)
 	}
 
-	err = RunFindings([]string{"--repo", tempDir, "--status", "all"})
-	if err != nil {
+	if err := RunFindings([]string{"--repo", tempDir, "--status", "all"}); err != nil {
 		t.Fatalf("RunFindings with --status all failed: %v", err)
 	}
 }

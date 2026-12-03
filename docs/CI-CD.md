@@ -10,9 +10,22 @@
 
 | Exit Code | Meaning | CI Impact |
 | :---: | :--- | :--- |
-| **`0`** | Clean scan (No findings exceeding threshold) | Pipeline proceeds |
-| **`1`** | Security Gate Failure (Critical or High vulnerabilities detected) | Pipeline halts |
-| **`2`** | CLI or Network Error (Invalid arguments, endpoint timeout) | Pipeline error |
+| **`0`** | Clean scan / passed `--fail-on` gate (or `--help` output) | Pipeline proceeds |
+| **`1`** | Findings met/exceeded `--fail-on` (or `CI` gate), unresolved `retest`, or CLI/auth/network error | Pipeline halts |
+
+### Severity Gate (`--fail-on`) & `CI` Environment Variable Behavior
+
+`review`, `fix`, `diff`, `scan`, and `findings` support `--fail-on <level>` (`none`, `info`, `low`, `medium`, `high`, `critical`):
+
+- **`lory review`, `lory fix`, `lory diff`**:
+  - When `--fail-on=<level>` is set, `lory` exits `1` if any reported finding (after `--min-severity` filtering) is at or above `<level>`.
+  - When `--fail-on=none` is set, `lory` exits `0` even if findings are detected (report-only mode).
+  - When `--fail-on` is omitted and the `CI` environment variable is non-empty (for example `CI=true` on GitHub Actions or GitLab CI), `lory` automatically exits `1` if any finding is detected.
+- **`lory scan <url>`**:
+  - Maps PTaaS `"fail"` checks to `high` and `"warn"` checks to `medium` when evaluating `--fail-on <level>`.
+  - Does not fail automatically on `CI` env var alone unless `--fail-on` is specified.
+- **`lory findings`**:
+  - Evaluates filtered findings against `--fail-on <level>` when specified.
 
 ---
 
@@ -51,7 +64,7 @@ jobs:
         env:
           LORIKEET_TOKEN: ${{ secrets.LORIKEET_TOKEN }}
         run: |
-          lory review . --min-severity=high
+          lory review . --min-severity=high --fail-on=high
 
       - name: Export SARIF Report
         if: always()
@@ -84,7 +97,7 @@ lorikeet-code-review:
     - apk add --no-cache curl bash git
     - curl -fsSL https://lorikeetsecurity.com/install.sh | bash
   script:
-    - lory review . --min-severity=medium
+    - lory review . --min-severity=medium --fail-on=high
   variables:
     LORIKEET_TOKEN: $LORIKEET_TOKEN
   rules:

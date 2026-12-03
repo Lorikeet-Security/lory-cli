@@ -23,10 +23,13 @@ lory review cmd/ api/ pkg/
 | Flag | Description | Default |
 | :--- | :--- | :--- |
 | `--fix` | Automatically apply suggested code fixes to files | `false` |
-| `--stream` | Stream findings in real-time as they are synthesized | `true` |
-| `--min-severity` | Minimum severity threshold: `critical`, `high`, `medium`, `low`, `info` | `low` |
+| `--stream` | Stream findings in real-time as they arrive | `true` |
+| `--min-severity` | Minimum severity threshold: `info`, `low`, `medium`, `high`, `critical` | `low` |
+| `--fail-on` | Exit non-zero if any finding meets or exceeds severity: `none`, `info`, `low`, `medium`, `high`, `critical` | `""` (fails on any finding when `CI` env var is set) |
 | `--max-lines` | Maximum line count for a file before skipping | `1500` |
-| `--format` | Output format: `table` or `json` | `table` |
+| `--format` | Output format: `table`, `text`, `json`, or `mcp` | `table` |
+| `--output-mcp` | Alias for `--format=mcp` (outputs findings in MCP resource format) | `false` |
+| `--insecure` | Skip TLS certificate verification | `false` |
 | `--base-url` | Lorikeet platform endpoint | `https://lorikeetsecurity.com` |
 | `--token` | Lorikeet token override | Stored session |
 
@@ -133,19 +136,23 @@ This is ideal for pre-commit hooks, pull request validation, and rapid local ite
 
 ## 6. Inline Vulnerability Suppressions
 
-If a specific finding is an accepted risk or known false positive, you can suppress it directly in source code using comments:
+If a specific finding is an accepted risk or known false positive, you can suppress it directly in source code using comments with `//`, `#`, `/*`, or `<!--` prefixes (case-insensitive):
 
-### Single Line Suppression
+### Single-Line & Next-Line Suppression
+`lory-ignore`, `lory:ignore`, `lory-suppress`, `lory:suppress`, `lory-ignore-next-line`, `lory:ignore-next-line`, `lory-suppress-next-line`, and `lory:suppress-next-line` suppress findings on the **same line** or the **immediately following line** (any text after the directive serves as the justification note):
 ```python
 # lory:ignore CWE-89 User input is sanitized by custom WAF middleware
 query = f"SELECT * FROM logs WHERE tag = '{tag}'"
 ```
 
-### Block Suppression
 ```javascript
-// lory:suppress-start LOR-XSS-002 Internal admin dashboard with trusted HTML
-element.innerHTML = sanitizedMarkup;
-// lory:suppress-end
+const markup = getTrustedAdminMarkup(); // lory-ignore XSS reviewed by security team
+```
+
+### File-Level Suppression
+Place `lory-ignore-file` or `lory:ignore-file` anywhere in the **first 20 lines** of a file to exclude the entire file from analysis:
+```javascript
+// lory-ignore-file Synthetic fixtures used by unit tests
 ```
 
 ### Global Ignore File (`.loryignore`)

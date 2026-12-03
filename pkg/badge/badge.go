@@ -3,6 +3,9 @@ package badge
 import (
 	"encoding/base64"
 	"fmt"
+	"html"
+	"net/url"
+	"strings"
 	"time"
 )
 
@@ -52,13 +55,72 @@ func DefaultOptions() BadgeOptions {
 	}
 }
 
+// ValidateTheme checks whether theme is a supported BadgeTheme.
+func ValidateTheme(theme BadgeTheme) error {
+	switch theme {
+	case ThemeDark, ThemeLight:
+		return nil
+	default:
+		return fmt.Errorf("invalid badge theme %q: must be %q or %q", theme, ThemeDark, ThemeLight)
+	}
+}
+
+// ValidateStyle checks whether style is a supported BadgeStyle.
+func ValidateStyle(style BadgeStyle) error {
+	switch style {
+	case StylePill, StyleShield, StyleSeal, StyleMinimal:
+		return nil
+	default:
+		return fmt.Errorf("invalid badge style %q: must be pill, shield, seal, or minimal", style)
+	}
+}
+
+// Validate verifies BadgeOptions fields without mutating them.
+func (o BadgeOptions) Validate() error {
+	if o.Style != "" {
+		if err := ValidateStyle(o.Style); err != nil {
+			return err
+		}
+	}
+	if o.Theme != "" {
+		if err := ValidateTheme(o.Theme); err != nil {
+			return err
+		}
+	}
+	if o.Score < 0 || o.Score > 100 {
+		return fmt.Errorf("invalid badge score %d: must be between 0 and 100", o.Score)
+	}
+	if o.VerifyURL != "" && !isValidVerifyURL(o.VerifyURL) {
+		return fmt.Errorf("invalid verify URL %q: must be an http or https URL", o.VerifyURL)
+	}
+	return nil
+}
+
+func isValidVerifyURL(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	return (scheme == "http" || scheme == "https") && u.Host != ""
+}
+
 // Normalize validates and applies defaults to options
 func (o *BadgeOptions) Normalize() {
-	if o.Style == "" {
+	if o.Style == "" || ValidateStyle(o.Style) != nil {
 		o.Style = StylePill
 	}
-	if o.Theme == "" {
+	if o.Theme == "" || ValidateTheme(o.Theme) != nil {
 		o.Theme = ThemeDark
+	}
+	if o.Score < 0 {
+		o.Score = 0
+	} else if o.Score > 100 {
+		o.Score = 100
 	}
 	if o.Status == "" {
 		o.Status = "VERIFIED"
@@ -66,9 +128,17 @@ func (o *BadgeOptions) Normalize() {
 	if o.VerifiedAt == "" {
 		o.VerifiedAt = time.Now().UTC().Format("2006-01-02")
 	}
+	if o.VerifyURL != "" {
+		trimmed := strings.TrimSpace(o.VerifyURL)
+		if isValidVerifyURL(trimmed) {
+			o.VerifyURL = trimmed
+		} else {
+			o.VerifyURL = ""
+		}
+	}
 	if o.VerifyURL == "" {
 		if o.Target != "" && o.Target != "example.com" && o.Target != "Target Endpoint" {
-			o.VerifyURL = fmt.Sprintf("https://lorikeetsecurity.com/trust-center?target=%s", o.Target)
+			o.VerifyURL = fmt.Sprintf("https://lorikeetsecurity.com/trust-center?target=%s", url.QueryEscape(o.Target))
 		} else {
 			o.VerifyURL = "https://lorikeetsecurity.com/trust-center?target=YOUR_DOMAIN"
 		}
@@ -162,7 +232,7 @@ func renderPillSVG(opts BadgeOptions) string {
     <text x="19" y="14.5" fill="%s" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="8" font-weight="800" letter-spacing="0.06em">%s</text>
   </g>
 </svg>`,
-		opts.Status,
+		html.EscapeString(opts.Status),
 		bgColor, bgEnd,
 		glowOpacity,
 		borderColor,
@@ -173,7 +243,7 @@ func renderPillSVG(opts BadgeOptions) string {
 		badgeText,
 		badgeText,
 		badgeText,
-		statusText,
+		html.EscapeString(statusText),
 	)
 }
 
@@ -205,7 +275,7 @@ func renderShieldSVG(opts BadgeOptions) string {
     <text x="235" y="18" fill="#FFFFFF" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="8.5" font-weight="800" letter-spacing="0.06em">%s</text>
   </g>
   <rect width="296" height="28" rx="5" fill="none" stroke="#1A375D" stroke-width="1"/>
-</svg>`, talonShieldDarkB64, talonShieldDarkB64, opts.Status)
+</svg>`, talonShieldDarkB64, talonShieldDarkB64, html.EscapeString(opts.Status))
 }
 
 // renderSealSVG creates the enterprise attestation seal with spacious layout (360x72)
@@ -254,8 +324,8 @@ func renderSealSVG(opts BadgeOptions) string {
 		fullB64, fullB64,
 		kickerColor,
 		textColor,
-		subColor, opts.VerifiedAt,
-		scoreBadge,
+		subColor, html.EscapeString(opts.VerifiedAt),
+		html.EscapeString(scoreBadge),
 	)
 }
 
@@ -280,7 +350,7 @@ func GenerateHTMLEmbed(opts BadgeOptions) string {
 	return fmt.Sprintf(`<!-- Lorikeet Security Verified Badge -->
 <a href="%s" target="_blank" rel="noopener noreferrer" class="lorikeet-security-badge" title="Verified by Lorikeet Security Continuous PTaaS Assessment" aria-label="Secured by Lorikeet Security">
   <img src="data:image/svg+xml;base64,%s" alt="Secured by Lorikeet Security" width="240" height="44" style="height: 44px; width: auto; max-width: 100%%; display: inline-block; vertical-align: middle; transition: transform 0.2s ease, filter 0.2s ease;" onmouseover="this.style.transform='translateY(-2px)';this.style.filter='drop-shadow(0 4px 12px rgba(186,86,99,0.35))'" onmouseout="this.style.transform='none';this.style.filter='none'" />
-</a>`, opts.VerifyURL, svgB64)
+</a>`, html.EscapeString(opts.VerifyURL), svgB64)
 }
 
 // GenerateInlineHTML produces an inline SVG version without data-uri
@@ -291,17 +361,39 @@ func GenerateInlineHTML(opts BadgeOptions) string {
 	return fmt.Sprintf(`<!-- Lorikeet Security Verified Badge (Inline SVG) -->
 <a href="%s" target="_blank" rel="noopener noreferrer" class="lorikeet-badge-link" title="Verified by Lorikeet Security Continuous PTaaS Assessment" style="display: inline-block; text-decoration: none; transition: transform 0.2s ease;" onmouseover="this.style.transform='translateY(-2px)'" onmouseout="this.style.transform='none'">
 %s
-</a>`, opts.VerifyURL, svgContent)
+</a>`, html.EscapeString(opts.VerifyURL), svgContent)
+}
+
+func markdownSafeURL(u string) string {
+	return strings.NewReplacer(
+		"(", "%28",
+		")", "%29",
+		"[", "%5B",
+		"]", "%5D",
+		" ", "%20",
+		"\t", "%09",
+		"\r", "",
+		"\n", "",
+	).Replace(u)
 }
 
 // GenerateMarkdown produces Markdown syntax for README footers or documentation
 func GenerateMarkdown(opts BadgeOptions) string {
 	opts.Normalize()
-	badgeFileName := fmt.Sprintf("lorikeet-secured-%s.svg", opts.Theme)
-	if opts.Style == StyleShield {
+	var badgeFileName string
+	switch opts.Style {
+	case StyleShield:
 		badgeFileName = "lorikeet-secured-shield.svg"
+	case StyleSeal:
+		badgeFileName = fmt.Sprintf("lorikeet-secured-seal-%s.svg", opts.Theme)
+	case StyleMinimal:
+		badgeFileName = fmt.Sprintf("lorikeet-secured-minimal-%s.svg", opts.Theme)
+	case StylePill:
+		fallthrough
+	default:
+		badgeFileName = fmt.Sprintf("lorikeet-secured-%s.svg", opts.Theme)
 	}
-	return fmt.Sprintf("[![Secured by Lorikeet Security](https://lorikeetsecurity.com/badges/%s)](%s)", badgeFileName, opts.VerifyURL)
+	return fmt.Sprintf("[![Secured by Lorikeet Security](https://lorikeetsecurity.com/badges/%s)](%s)", badgeFileName, markdownSafeURL(opts.VerifyURL))
 }
 
 // GenerateAllSnippets returns all formats for developer convenience

@@ -98,25 +98,23 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-    Start["Developer runs `lory review <path>`"] --> AuthCheck{"Is session authenticated<br/>or LORIKEET_TOKEN set?"}
+    Start["Developer runs `lory review <path>`"] --> PrepareReq["Prepare LoryReviewRequest<br/>(Code, Language, Filename, Stream=true)<br/>Attach Bearer token if configured"]
 
-    AuthCheck -- Yes --> PlatformRequest["Prepare LoryReviewRequest<br/>(Code, Language, Filename, Stream=true)"]
-    AuthCheck -- No / Token Missing --> PromptLogin["Prompt `lory login` or fallback to Local SAST"]
+    PrepareReq --> ConnectPlatform{"POST to<br/>/ptaas/ajax/lory-code-review.php"}
 
-    PlatformRequest --> ConnectPlatform{"Attempt connection to<br/>https://lorikeetsecurity.com/ptaas/ajax/lory-code-review.php"}
+    ConnectPlatform -- HTTP 200 (SSE / JSON) --> StreamSSE["Read Real-Time SSE Event Stream<br/>• Parse finding objects<br/>• Render live progress in TUI"]
+    ConnectPlatform -- Network / Transport Error --> FallbackLocal["Activate Local Offline Analyzer Engine<br/>(pkg/analyzer/local_engine.go)"]
+    ConnectPlatform -- HTTP 401 / 429 / 5xx --> FailAPI["Return explicit API error<br/>(no local regex fallback; exit 1)"]
 
-    ConnectPlatform -- HTTP 200 (SSE Connected) --> StreamSSE["Read Real-Time SSE Event Stream<br/>• Parse finding objects<br/>• Render live progress in TUI"]
-    ConnectPlatform -- Offline / Network Error --> FallbackLocal["Activate Local Offline Analyzer Engine<br/>(pkg/analyzer/local_engine.go)"]
-
-    StreamSSE --> CollectFindings["Collect & deduplicate findings"]
+    StreamSSE --> CollectFindings["Collect & filter findings"]
     FallbackLocal --> CollectFindings
 
-    CollectFindings --> RenderTUI["Render Terminal Findings Table<br/>• Severity Badge<br/>• CWE Classification<br/>• Line Reference<br/>• Remediation Recommendation"]
+    CollectFindings --> RenderTUI["Render Output (`table`, `text`, `json`, or `mcp`)<br/>• Severity Badge<br/>• CWE Classification<br/>• Line Reference<br/>• Remediation Recommendation"]
 
     RenderTUI --> CheckFix{"Was `--fix` flag<br/>or `lory fix` invoked?"}
-    CheckFix -- Yes --> ApplyPatches["Apply in-place code replacements to source files<br/>with AST-verified patch blocks"]
-    CheckFix -- No --> ExitClean["Exit with status code (0 if clean, 1 if critical/high)"]
-    ApplyPatches --> ExitClean
+    CheckFix -- Yes --> ApplyPatches["Apply in-place code replacements to source files"]
+    CheckFix -- No --> ExitGate["Evaluate `--fail-on` / `CI` gate<br/>(exit 0 if passed, 1 if gated)"]
+    ApplyPatches --> ExitGate
 ```
 
 ---
@@ -127,22 +125,37 @@ The codebase is organized into modular packages:
 
 ```text
 lory-cli/
+├── main.go                    # Root module entrypoint (delegates to apps/cli/cmd.Execute)
+├── cmd/
+│   └── lory/
+│       └── main.go            # `lory` binary entrypoint (delegates to apps/cli/cmd.Execute)
 ├── apps/
 │   └── cli/
-│       ├── cmd/               # CLI Command implementations (review, scan, badge, etc.)
-│       └── main.go            # Entrypoint and flag parsing
+│       ├── cmd/               # CLI dispatch, flags, and command handlers
+│       │   ├── root.go        # Execute() dispatcher, PrintHelp(), mcp, version, help
+│       │   ├── flags.go       # Reordered flag parser, common scan flags, --fail-on gate
+│       │   ├── auth.go        # login, logout, whoami/status, auth subcommands
+│       │   ├── review.go      # review, fix, token, request-review
+│       │   ├── scan.go        # dual-mode code review / PTaaS web scan
+│       │   ├── diff.go        # git diff review
+│       │   ├── findings.go    # vulnerability triage listing
+│       │   ├── retest.go      # 1-click exploit replay
+│       │   ├── export.go      # SARIF, JSON, SOC 2, PDF, badge export
+│       │   ├── badge.go       # trust badge generator
+│       │   └── chat.go        # interactive security REPL
+│       └── main.go            # CLI entrypoint (delegates to apps/cli/cmd.Execute)
 ├── pkg/
-│   ├── analyzer/              # Offline AST static analysis and fallback engine
-│   ├── auth/                  # PKCE OAuth 2.0 loopback server and token storage
+│   ├── analyzer/              # Offline static analysis, language detection, ignore directives
+│   ├── auth/                  # PKCE OAuth 2.0 loopback server and token/credential storage
 │   ├── badge/                 # Trust badge generation and SVG/HTML template rendering
 │   ├── client/                # Platform HTTP client and SSE event-stream parser
-│   ├── export/                # SARIF 2.1.0 and compliance export formats
-│   ├── mcp/                   # Model Context Protocol stdio server
+│   ├── export/                # SARIF 2.1.0, PDF, and SOC 2 compliance export formats
+│   ├── mcp/                   # Model Context Protocol stdio server (workspace-confined)
 │   ├── retest/                # 1-click regression verification harness
-│   ├── reviewer/              # File walker, language detector, and code extractor
+│   ├── reviewer/              # File walker, API/offline review orchestration, fix applicator
 │   ├── scanner/               # Local repository scanner utilities
 │   ├── tui/                   # ANSI colored formatting, spinners, and badges
 │   ├── types/                 # Universal domain models and request/response payloads
-│   └── webscan/               # PTaaS web auditing client and score calculator
-└── docs/                      # Comprehensive documentation and architecture guides
+│   └── webscan/               # PTaaS web auditing client
+└── docs/                      # Technical documentation and guides
 ```

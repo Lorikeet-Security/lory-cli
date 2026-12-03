@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -23,31 +24,18 @@ func RunBadge(args []string) error {
 	outFlag := fs.String("out", "", "Write output to file (e.g. badge.svg or badge.html)")
 	verifyURLFlag := fs.String("verify-url", "", "Custom attestation verification link")
 
-	// Reorder args so flags precede positional arguments (allowing `lory badge <target> [flags]`)
-	var flagArgs, posArgs []string
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if strings.HasPrefix(arg, "-") {
-			flagArgs = append(flagArgs, arg)
-			if !strings.Contains(arg, "=") && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-				flagName := strings.TrimLeft(arg, "-")
-				switch flagName {
-				case "style", "theme", "format", "score", "status", "target", "out", "verify-url":
-					i++
-					flagArgs = append(flagArgs, args[i])
-				}
-			}
-		} else {
-			posArgs = append(posArgs, arg)
-		}
-	}
-	reordered := append(flagArgs, posArgs...)
-
-	if err := fs.Parse(reordered); err != nil {
-		if err == flag.ErrHelp {
+	if err := parseFlagsReordered(fs, args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
 		return err
+	}
+
+	format := strings.ToLower(strings.TrimSpace(*formatFlag))
+	switch format {
+	case "all", "html", "markdown", "svg":
+	default:
+		return fmt.Errorf("unsupported badge format %q (choose all, html, markdown, or svg)", *formatFlag)
 	}
 
 	target := *targetFlag
@@ -65,36 +53,36 @@ func RunBadge(args []string) error {
 	}
 
 	opts := badge.BadgeOptions{
-		Style:     badge.BadgeStyle(strings.ToLower(*styleFlag)),
-		Theme:     badge.BadgeTheme(strings.ToLower(*themeFlag)),
+		Style:     badge.BadgeStyle(strings.ToLower(strings.TrimSpace(*styleFlag))),
+		Theme:     badge.BadgeTheme(strings.ToLower(strings.TrimSpace(*themeFlag))),
 		Target:    target,
 		Score:     *scoreFlag,
-		Status:    strings.ToUpper(*statusFlag),
+		Status:    strings.ToUpper(strings.TrimSpace(*statusFlag)),
 		VerifyURL: *verifyURLFlag,
 		OrgName:   orgName,
+	}
+	if err := opts.Validate(); err != nil {
+		return err
 	}
 	opts.Normalize()
 
 	// Direct raw export format when piping or targeting a specific file format
-	if *formatFlag == "svg" {
+	switch format {
+	case "svg":
 		svgContent := badge.GenerateSVG(opts)
 		if *outFlag != "" {
 			return os.WriteFile(*outFlag, []byte(svgContent), 0644)
 		}
 		fmt.Print(svgContent)
 		return nil
-	}
-
-	if *formatFlag == "html" {
+	case "html":
 		htmlContent := badge.GenerateHTMLEmbed(opts)
 		if *outFlag != "" {
 			return os.WriteFile(*outFlag, []byte(htmlContent), 0644)
 		}
 		fmt.Print(htmlContent)
 		return nil
-	}
-
-	if *formatFlag == "markdown" {
+	case "markdown":
 		mdContent := badge.GenerateMarkdown(opts)
 		if *outFlag != "" {
 			return os.WriteFile(*outFlag, []byte(mdContent), 0644)
@@ -103,7 +91,7 @@ func RunBadge(args []string) error {
 		return nil
 	}
 
-	// Default: "all" - display beautiful terminal summary with copy-paste snippets
+	// Default: "all" - display terminal summary with copy-paste snippets
 	tui.PrintBanner()
 
 	fmt.Printf("%s[+] LORIKEET SECURITY ASSESSMENT TRUST BADGE%s\n", tui.ColorCyan, tui.ColorReset)

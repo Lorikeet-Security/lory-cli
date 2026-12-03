@@ -15,6 +15,34 @@ import (
 	"github.com/Lorikeet-Security/lory-cli/pkg/types"
 )
 
+// APIError represents an HTTP or application-level error returned by the Lory API.
+type APIError struct {
+	StatusCode int
+	Message    string
+	Err        error
+}
+
+func (e *APIError) Error() string {
+	return e.Message
+}
+
+func (e *APIError) Unwrap() error {
+	return e.Err
+}
+
+// ConnectionError represents a network or transport failure reaching the Lory API.
+type ConnectionError struct {
+	Err error
+}
+
+func (e *ConnectionError) Error() string {
+	return fmt.Sprintf("connection error: %v", e.Err)
+}
+
+func (e *ConnectionError) Unwrap() error {
+	return e.Err
+}
+
 const (
 	DefaultBaseURL   = "https://lorikeetsecurity.com"
 	ReviewEndpoint   = "/ptaas/ajax/lory-code-review.php"
@@ -76,12 +104,15 @@ func (c *LoryClient) ReviewCode(ctx context.Context, req types.LoryReviewRequest
 
 	resp, err := c.HTTPClient.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("connection error: %w", err)
+		return nil, &ConnectionError{Err: err}
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusUnauthorized {
-		return nil, fmt.Errorf("token rejected by Lory (HTTP 401). Run 'lory token set' to update it")
+		return nil, &APIError{
+			StatusCode: resp.StatusCode,
+			Message:    "token rejected by Lory (HTTP 401). Run 'lory token set' to update it",
+		}
 	}
 
 	if resp.StatusCode == http.StatusTooManyRequests {
@@ -97,22 +128,31 @@ func (c *LoryClient) ReviewCode(ctx context.Context, req types.LoryReviewRequest
 		if c.Token == "" {
 			msg += ". Set a Lory access token ('lory token set <token>') to increase limits."
 		}
-		return nil, fmt.Errorf("%s", msg)
+		return nil, &APIError{
+			StatusCode: resp.StatusCode,
+			Message:    msg,
+		}
 	}
 
 	if resp.StatusCode >= 500 {
-		return nil, fmt.Errorf("Lory server error (HTTP %d)", resp.StatusCode)
+		return nil, &APIError{
+			StatusCode: resp.StatusCode,
+			Message:    fmt.Sprintf("Lory server error (HTTP %d)", resp.StatusCode),
+		}
 	}
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("Lory returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, &APIError{
+			StatusCode: resp.StatusCode,
+			Message:    fmt.Sprintf("Lory returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body))),
+		}
 	}
 
 	contentType := resp.Header.Get("Content-Type")
 
-	// If streaming SSE response
-	if strings.Contains(contentType, "text/event-stream") && onFinding != nil {
+	// If streaming SSE response (handle even when onFinding is nil)
+	if strings.Contains(strings.ToLower(contentType), "text/event-stream") {
 		return c.readSSEStream(resp.Body, onFinding)
 	}
 
@@ -124,11 +164,18 @@ func (c *LoryClient) ReviewCode(ctx context.Context, req types.LoryReviewRequest
 	}
 
 	if err := json.Unmarshal(bodyBytes, &reviewResp); err != nil {
-		return nil, fmt.Errorf("invalid JSON response from Lory: %w", err)
+		return nil, &APIError{
+			StatusCode: resp.StatusCode,
+			Message:    fmt.Sprintf("invalid JSON response from Lory: %v", err),
+			Err:        err,
+		}
 	}
 
 	if !reviewResp.Success && reviewResp.Error != "" {
-		return nil, fmt.Errorf("Lory reported: %s", reviewResp.Error)
+		return nil, &APIError{
+			StatusCode: resp.StatusCode,
+			Message:    fmt.Sprintf("Lory reported: %s", reviewResp.Error),
+		}
 	}
 
 	return &reviewResp, nil
@@ -189,48 +236,60 @@ func (c *LoryClient) ScanWebTarget(ctx context.Context, targetURL string) (*type
 
 func (c *LoryClient) readSSEStream(reader io.Reader, onFinding FindingCallback) (*types.LoryReviewResponse, error) {
 	scanner := bufio.NewScanner(reader)
+	scanner.Buffer(make([]byte, 0, 64*1024), 10<<20)
+
 	result := &types.LoryReviewResponse{
 		Success:  true,
 		Findings: make([]types.LoryFinding, 0),
 	}
 
 	var currentEvent string
-	var currentData strings.Builder
+	var dataLines []string
+
+	flushEvent := func() error {
+		if currentEvent != "" && len(dataLines) > 0 {
+			dataStr := strings.TrimSpace(strings.Join(dataLines, "\n"))
+			switch currentEvent {
+			case "finding":
+				var f types.LoryFinding
+				if err := json.Unmarshal([]byte(dataStr), &f); err == nil && (f.Title != "" || f.Detail != "" || f.Line > 0) {
+					result.Findings = append(result.Findings, f)
+					if onFinding != nil {
+						onFinding(f)
+					}
+				}
+			case "done":
+				var doneData struct {
+					Summary string                 `json:"summary"`
+					Meta    map[string]interface{} `json:"meta"`
+				}
+				if err := json.Unmarshal([]byte(dataStr), &doneData); err == nil {
+					result.Summary = doneData.Summary
+					result.Meta = doneData.Meta
+				}
+			case "error":
+				var errData struct {
+					Error string `json:"error"`
+				}
+				if err := json.Unmarshal([]byte(dataStr), &errData); err == nil && errData.Error != "" {
+					return &APIError{
+						StatusCode: http.StatusOK,
+						Message:    fmt.Sprintf("Lory stream error: %s", errData.Error),
+					}
+				}
+			}
+		}
+		currentEvent = ""
+		dataLines = nil
+		return nil
+	}
 
 	for scanner.Scan() {
 		line := scanner.Text()
 		if line == "" {
-			if currentEvent != "" && currentData.Len() > 0 {
-				dataStr := strings.TrimSpace(currentData.String())
-				switch currentEvent {
-				case "finding":
-					var f types.LoryFinding
-					if err := json.Unmarshal([]byte(dataStr), &f); err == nil && f.Line > 0 {
-						result.Findings = append(result.Findings, f)
-						if onFinding != nil {
-							onFinding(f)
-						}
-					}
-				case "done":
-					var doneData struct {
-						Summary string                 `json:"summary"`
-						Meta    map[string]interface{} `json:"meta"`
-					}
-					if err := json.Unmarshal([]byte(dataStr), &doneData); err == nil {
-						result.Summary = doneData.Summary
-						result.Meta = doneData.Meta
-					}
-				case "error":
-					var errData struct {
-						Error string `json:"error"`
-					}
-					if err := json.Unmarshal([]byte(dataStr), &errData); err == nil && errData.Error != "" {
-						return result, fmt.Errorf("Lory stream error: %s", errData.Error)
-					}
-				}
+			if err := flushEvent(); err != nil {
+				return result, err
 			}
-			currentEvent = ""
-			currentData.Reset()
 			continue
 		}
 
@@ -239,9 +298,16 @@ func (c *LoryClient) readSSEStream(reader io.Reader, onFinding FindingCallback) 
 		} else if strings.HasPrefix(line, "data:") {
 			chunk := strings.TrimPrefix(line, "data:")
 			chunk = strings.TrimPrefix(chunk, " ")
-			currentData.WriteString(chunk)
+			dataLines = append(dataLines, chunk)
 		}
 	}
 
-	return result, scanner.Err()
+	if err := scanner.Err(); err != nil {
+		return result, err
+	}
+	if err := flushEvent(); err != nil {
+		return result, err
+	}
+
+	return result, nil
 }

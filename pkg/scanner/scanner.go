@@ -2,6 +2,8 @@ package scanner
 
 import (
 	"crypto/tls"
+	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,8 +16,18 @@ import (
 
 type ProgressCallback func(stage string, detail string, finding *types.VulnerabilityFinding)
 
-// RunScan executes dual-validation security scan
+// ScanOptions configures optional scan behavior such as TLS certificate verification.
+type ScanOptions struct {
+	Insecure bool
+}
+
+// RunScan executes dual-validation security scan with strict TLS verification enabled.
 func RunScan(cfg types.ScanConfig, onProgress ProgressCallback) ([]types.VulnerabilityFinding, *analyzer.AnalysisResult, error) {
+	return RunScanWithOptions(cfg, onProgress, ScanOptions{Insecure: false})
+}
+
+// RunScanWithOptions executes dual-validation security scan with configurable options.
+func RunScanWithOptions(cfg types.ScanConfig, onProgress ProgressCallback, opts ScanOptions) ([]types.VulnerabilityFinding, *analyzer.AnalysisResult, error) {
 	if onProgress != nil {
 		onProgress("ast", fmt.Sprintf("Mapping source AST routes and sinks in %s...", cfg.RepoPath), nil)
 	}
@@ -40,7 +52,6 @@ func RunScan(cfg types.ScanConfig, onProgress ProgressCallback) ([]types.Vulnera
 		} else {
 			pocCurl = fmt.Sprintf("# Static analysis sink in %s:%d (no enclosing HTTP route)", wb.FilePath, wb.LineNumber)
 		}
-		pocResponse := `{"error":"syntax error at or near \"1\": SQLSTATE[42601]","records":[{"id":1,"role":"superadmin"}]}`
 		cvss := 9.8
 		remediation := "Use prepared statements with parameterized placeholders instead of string formatting or concatenation."
 
@@ -50,12 +61,10 @@ func RunScan(cfg types.ScanConfig, onProgress ProgressCallback) ([]types.Vulnera
 			} else {
 				pocCurl = fmt.Sprintf("# Command injection sink in %s:%d (no enclosing HTTP route)", wb.FilePath, wb.LineNumber)
 			}
-			pocResponse = `uid=0(root) gid=0(root) groups=0(root)`
 			cvss = 9.9
 			remediation = "Avoid invoking system shells directly. Validate arguments against an explicit whitelist and invoke fixed binary paths without shell interpolation."
 		} else if wb.CWE == "CWE-798" {
 			pocCurl = fmt.Sprintf("curl -H 'Authorization: Bearer <discovered_key>' '%s/api/v1/admin/export'", strings.TrimRight(cfg.TargetURL, "/"))
-			pocResponse = `HTTP/1.1 200 OK\n{"export":"full_org_dump"}`
 			cvss = 8.6
 			remediation = "Remove hardcoded secret credentials from repository. Store secrets in environment variables or a managed secret store (Vault/KMS)."
 		} else if wb.CWE == "CWE-918" {
@@ -64,7 +73,6 @@ func RunScan(cfg types.ScanConfig, onProgress ProgressCallback) ([]types.Vulnera
 			} else {
 				pocCurl = fmt.Sprintf("# SSRF sink in %s:%d (no enclosing HTTP route)", wb.FilePath, wb.LineNumber)
 			}
-			pocResponse = `HTTP/1.1 200 OK\n{"security-credentials":{"role-name":"LorikeetProductionRole"}}`
 			cvss = 8.8
 			remediation = "Validate outgoing URLs against a strict domain whitelist and block loopback, RFC1918 private IPs, and cloud metadata addresses (169.254.169.254)."
 		} else if wb.CWE == "CWE-942" {
@@ -73,7 +81,6 @@ func RunScan(cfg types.ScanConfig, onProgress ProgressCallback) ([]types.Vulnera
 			} else {
 				pocCurl = fmt.Sprintf("# CORS wildcard sink in %s:%d", wb.FilePath, wb.LineNumber)
 			}
-			pocResponse = `HTTP/1.1 200 OK\nAccess-Control-Allow-Origin: *`
 			cvss = 6.5
 			remediation = "Restrict Access-Control-Allow-Origin to trusted origins or remove wildcard header."
 		}
@@ -82,7 +89,7 @@ func RunScan(cfg types.ScanConfig, onProgress ProgressCallback) ([]types.Vulnera
 			ID:             findingID,
 			Title:          wb.Category,
 			Severity:       wb.Severity,
-			Status:         types.StatusVerified,
+			Status:         types.StatusOpen,
 			CWE:            wb.CWE,
 			CVSS:           cvss,
 			Description:    wb.Description,
@@ -92,9 +99,8 @@ func RunScan(cfg types.ScanConfig, onProgress ProgressCallback) ([]types.Vulnera
 			SourceLine:     wb.LineNumber,
 			PoCPayload:     wb.Snippet,
 			PoCCommand:     pocCurl,
-			PoCResponse:    pocResponse,
+			PoCResponse:    "",
 			Remediation:    remediation,
-			VerifiedAt:     time.Now(),
 			ComplianceTags: []string{"SOC2-CC6.1", "ISO27001-A.12.6", "PCI-DSS-Req6"},
 		}
 
@@ -116,7 +122,7 @@ func RunScan(cfg types.ScanConfig, onProgress ProgressCallback) ([]types.Vulnera
 		client := &http.Client{
 			Timeout: 5 * time.Second,
 			Transport: &http.Transport{
-				TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+				TLSClientConfig: &tls.Config{InsecureSkipVerify: opts.Insecure},
 			},
 		}
 
@@ -126,50 +132,72 @@ func RunScan(cfg types.ScanConfig, onProgress ProgressCallback) ([]types.Vulnera
 
 		// Probe for common security hygiene (Missing Security Headers)
 		resp, err := client.Get(cfg.TargetURL)
-		if err == nil {
-			defer resp.Body.Close()
-			_, _ = io.Copy(io.Discard, resp.Body)
+		if err != nil {
+			if isTLSError(err) {
+				return findings, analysis, fmt.Errorf("TLS verification failed for %s (use --insecure to skip verification): %w", cfg.TargetURL, err)
+			}
+			if onProgress != nil {
+				onProgress("runtime_warning", fmt.Sprintf("Runtime probe failed for %s: %v", cfg.TargetURL, err), nil)
+			}
+			return findings, analysis, nil
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, resp.Body)
 
-			missingHeaders := []string{}
-			if resp.Header.Get("Content-Security-Policy") == "" {
-				missingHeaders = append(missingHeaders, "Content-Security-Policy")
-			}
-			if resp.Header.Get("X-Frame-Options") == "" {
-				missingHeaders = append(missingHeaders, "X-Frame-Options")
-			}
-			if resp.Header.Get("X-Content-Type-Options") == "" {
-				missingHeaders = append(missingHeaders, "X-Content-Type-Options")
-			}
+		missingHeaders := []string{}
+		if resp.Header.Get("Content-Security-Policy") == "" {
+			missingHeaders = append(missingHeaders, "Content-Security-Policy")
+		}
+		if resp.Header.Get("X-Frame-Options") == "" {
+			missingHeaders = append(missingHeaders, "X-Frame-Options")
+		}
+		if resp.Header.Get("X-Content-Type-Options") == "" {
+			missingHeaders = append(missingHeaders, "X-Content-Type-Options")
+		}
 
-			if len(missingHeaders) > 0 {
-				findingID := fmt.Sprintf("LOR-%04d", findingCounter)
-				findingCounter++
-				f := types.VulnerabilityFinding{
-					ID:             findingID,
-					Title:          "Missing Security Hardening Response Headers",
-					Severity:       types.SeverityLow,
-					Status:         types.StatusVerified,
-					CWE:            "CWE-693",
-					CVSS:           3.7,
-					Description:    fmt.Sprintf("Target responses omit recommended defense-in-depth security headers: %s", strings.Join(missingHeaders, ", ")),
-					Route:          "/",
-					Method:         "GET",
-					SourceFile:     "server configuration / middleware",
-					SourceLine:     1,
-					PoCPayload:     "GET / HTTP/1.1",
-					PoCCommand:     fmt.Sprintf("curl -I '%s'", cfg.TargetURL),
-					PoCResponse:    fmt.Sprintf("Missing headers: %s", strings.Join(missingHeaders, ", ")),
-					Remediation:    "Configure reverse proxy or application middleware (e.g. Helmet) to emit standard secure HTTP response headers.",
-					VerifiedAt:     time.Now(),
-					ComplianceTags: []string{"SOC2-CC6.6", "ISO27001-A.14.2"},
-				}
-				findings = append(findings, f)
-				if onProgress != nil {
-					onProgress("runtime_finding", "Verified missing security headers on target", &f)
-				}
+		if len(missingHeaders) > 0 {
+			findingID := fmt.Sprintf("LOR-%04d", findingCounter)
+			findingCounter++
+			f := types.VulnerabilityFinding{
+				ID:             findingID,
+				Title:          "Missing Security Hardening Response Headers",
+				Severity:       types.SeverityLow,
+				Status:         types.StatusVerified,
+				CWE:            "CWE-693",
+				CVSS:           3.7,
+				Description:    fmt.Sprintf("Target responses omit recommended defense-in-depth security headers: %s", strings.Join(missingHeaders, ", ")),
+				Route:          "/",
+				Method:         "GET",
+				SourceFile:     "server configuration / middleware",
+				SourceLine:     1,
+				PoCPayload:     "GET / HTTP/1.1",
+				PoCCommand:     fmt.Sprintf("curl -I '%s'", cfg.TargetURL),
+				PoCResponse:    fmt.Sprintf("Missing headers: %s", strings.Join(missingHeaders, ", ")),
+				Remediation:    "Configure reverse proxy or application middleware (e.g. Helmet) to emit standard secure HTTP response headers.",
+				VerifiedAt:     time.Now(),
+				ComplianceTags: []string{"SOC2-CC6.6", "ISO27001-A.14.2"},
+			}
+			findings = append(findings, f)
+			if onProgress != nil {
+				onProgress("runtime_finding", "Verified missing security headers on target", &f)
 			}
 		}
 	}
 
 	return findings, analysis, nil
+}
+
+func isTLSError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var unknownAuth x509.UnknownAuthorityError
+	var certInvalid x509.CertificateInvalidError
+	var hostErr x509.HostnameError
+	var certVerifyErr *tls.CertificateVerificationError
+	if errors.As(err, &unknownAuth) || errors.As(err, &certInvalid) || errors.As(err, &hostErr) || errors.As(err, &certVerifyErr) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "x509:") || strings.Contains(msg, "tls:") || strings.Contains(msg, "certificate")
 }

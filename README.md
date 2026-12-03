@@ -24,11 +24,20 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-2b4c7e?style=for-the-badge" alt="Apache 2.0"></a>
 </p>
 
+<p align="center">
+  <img src="docs/demo/demo.gif" alt="lory review finding hardcoded secrets and command injection in a sample app" width="820" />
+</p>
+
+<p align="center">
+  <strong><a href="https://lorikeetsecurity.com/talon/signup?tier=free&utm_source=github&utm_medium=readme&utm_campaign=lory-cli">Get a free Talon workspace</a></strong> (no credit card) &middot;
+  <a href="#model-context-protocol-mcp-setup">Connect Talon MCP to Claude Code or Cursor</a>
+</p>
+
 ---
 
 ## Overview
 
-Lory is the command-line security analyst for the **Lorikeet Security** platform. Built in Go with Cobra and Bubbletea, `lory` pairs static AST code analysis with active penetration testing (PTaaS) verification.
+Lory is the command-line security analyst for the **Lorikeet Security** platform. Built in Go using the standard library `flag` package and a custom terminal UI (`pkg/tui`) with zero external dependencies, `lory` pairs static AST code analysis with active penetration testing (PTaaS) verification.
 
 Whether run in your terminal, embedded into **Claude Code** and **Cursor** via the Model Context Protocol (MCP), or gating pull requests in CI/CD, `lory` delivers deterministic, actionable security intelligence without false-positive noise.
 
@@ -60,29 +69,7 @@ Whether run in your terminal, embedded into **Claude Code** and **Cursor** via t
 
 ## Terminal Review Session
 
-```text
-$ lory review .
-
-  LORIKEET SECURITY : Lory Code Reviewer v1.2.5
-  Target: /workspace/api (Go, TypeScript, Python)
-  Rule Pack: OWASP Top 10 + ASVS 4.0.3 (1,969 rules loaded)
-
-  [CRITICAL] SQL Injection via raw query concatenation
-  File:     src/db/queries.ts:42
-  CWE:      CWE-89: Improper Neutralization of Special Elements in SQL Command
-  Snippet:  const res = await db.query(`SELECT * FROM users WHERE id = '${id}'`);
-  Fix:      Use parameterized prepared statements:
-            const res = await db.query('SELECT * FROM users WHERE id = $1', [id]);
-
-  [HIGH] Missing Authentication Gate on Export Endpoint
-  File:     routes/export.py:18
-  CWE:      CWE-306: Missing Authentication for Critical Function
-  Snippet:  @app.route('/api/v1/export', methods=['POST'])
-  Fix:      Add @require_auth decorator to protect sensitive telemetry exports.
-
-  Summary: 2 findings (1 Critical, 1 High, 0 Medium, 0 Low) in 1.4s
-  Run `lory fix` to apply verified patches automatically.
-```
+The recording at the top of this page is a real `lory review .` run against a deliberately vulnerable sample app, on the anonymous tier with no login. Re-record it with [`vhs`](https://github.com/charmbracelet/vhs) from [`docs/demo/demo.tape`](docs/demo/demo.tape).
 
 ---
 
@@ -128,6 +115,8 @@ lory version
 ## Quickstart Guide
 
 ### 1. Authenticate with Talon OAuth SSO
+No account yet? [Create a free Talon workspace](https://lorikeetsecurity.com/talon/signup?tier=free&utm_source=github&utm_medium=readme&utm_campaign=lory-cli) first (no credit card). `lory review` also works without one on the anonymous tier.
+
 Launch secure browser authentication with cryptographic PKCE (S256) loopback:
 
 ```bash
@@ -205,6 +194,10 @@ lory badge --style pill --theme dark --format svg --out lorikeet-badge.svg
 
 Arm your AI pair programmers with direct access to Lorikeet Security intelligence.
 
+1. [Create a free Talon workspace](https://lorikeetsecurity.com/talon/signup?tier=free&utm_source=github&utm_medium=readme&utm_campaign=lory-cli) and run `lory login` once.
+2. Add `lory mcp serve` to your editor with one of the configs below.
+3. To use Talon's hosted MCP server instead, [create an MCP token in Talon](https://lorikeetsecurity.com/talon/dashboard/mcp?utm_source=github&utm_medium=readme&utm_campaign=lory-cli).
+
 ### Claude Code Configuration (`~/.claude.json`)
 
 ```json
@@ -242,20 +235,24 @@ Arm your AI pair programmers with direct access to Lorikeet Security intelligenc
 
 | Command | Subcommands / Flags | Description |
 |---|---|---|
-| `login` | `--port`, `--api-key` | Authenticate via Talon OAuth 2.0 PKCE loopback or API key |
-| `whoami` | - | Inspect current Talon identity, organization, and token scopes |
-| `logout` | - | Securely clear credentials and terminate active session |
-| `review` | `[path]`, `--stream`, `--min-severity` | Run streaming AST AI code analysis on files or directories |
-| `fix` | `[path]`, `--dry-run` | Automatically apply verified vulnerability remediations |
-| `scan` | `[target]`, `--format=json\|text` | Dual-mode command: PTaaS audit on URLs or SAST on directories |
-| `diff` | `--cached`, `[commit..commit]` | Scan git delta working tree changes before commit |
-| `findings` | `--status=open\|verified` | Stream and filter discovered security vulnerabilities |
-| `retest` | `[finding-id]` | 1-click exploit replay to verify vulnerability remediation |
-| `export` | `--format=sarif\|soc2\|pdf` | Export compliance evidence packs and audit reports |
-| `badge` | `--style=pill\|shield`, `--theme` | Generate embeddable cryptographic trust seal badges |
-| `mcp` | `serve` | Launch high-performance stdio Model Context Protocol server |
-| `token` | `set`, `show`, `clear` | Manage Lorikeet Security platform API access tokens |
-| `version` | - | Display CLI build version and engine runtime information |
+| `login` | `--port`, `--api-key`, `--base-url`, `--help` | Authenticate via Talon OAuth 2.0 PKCE loopback or API key |
+| `logout` | `--help` | Securely clear credentials and terminate active session |
+| `whoami`, `status` | `--format=table\|json`, `--help` | Inspect current Talon identity, organization, and active token source |
+| `auth` | `login`, `logout`, `whoami`, `status`, `--help` | Manage Lorikeet authentication state (defaults to `login`) |
+| `review` | `[path...]`, `--format=table\|text\|json\|mcp`, `--output-mcp`, `--min-severity`, `--max-lines`, `--fail-on`, `--stream`, `--fix`, `--insecure`, `--base-url`, `--token`, `--help` | Run streaming AST AI code analysis on files or directories |
+| `fix` | `[path...]`, `--format=table\|text\|json\|mcp`, `--output-mcp`, `--min-severity`, `--max-lines`, `--fail-on`, `--stream`, `--insecure`, `--base-url`, `--token`, `--help` | Review code and automatically apply suggested vulnerability fixes (`review --fix`) |
+| `scan` | `<path\|url>`, `--format=table\|text\|json\|mcp`, `--output-mcp`, `--min-severity`, `--max-lines`, `--fail-on`, `--stream`, `--fix`, `--insecure`, `--base-url`, `--token`, `--help` | Dual-mode command: PTaaS web audit on URLs or code review on paths |
+| `diff` | `[git-args...]`, `--cached`, `--staged`, `--fix`, `--format=table\|text\|json\|mcp`, `--output-mcp`, `--min-severity`, `--max-lines`, `--fail-on`, `--stream`, `--base-url`, `--token`, `--help` | Review modified or staged files in git diff |
+| `chat` | `--repo`, `--target`, `--help` | Start interactive security terminal REPL session |
+| `findings` | `--repo`, `--status`, `--severity`, `--min-severity`, `--fail-on`, `--format=table\|text\|json\|mcp`, `--output-mcp`, `--stream`, `--help` | Stream and filter discovered vulnerability findings |
+| `retest` | `<finding-id>`, `--target`, `--repo`, `--insecure`, `--help` | 1-click exploit replay to verify vulnerability remediation |
+| `export` | `--format=sarif\|json\|soc2\|pdf\|badge`, `--soc2`, `--out`, `--repo`, `--help` | Export compliance evidence packs and audit reports |
+| `badge` | `[target]`, `--target`, `--style=pill\|shield\|seal\|minimal`, `--theme=dark\|light`, `--format=all\|html\|markdown\|svg`, `--score`, `--status`, `--out`, `--verify-url`, `--help` | Generate embeddable Lorikeet Security trust badges |
+| `mcp` | `serve`, `--help` | Launch stdio Model Context Protocol server (`lory mcp serve`) |
+| `token` | `set <token>`, `show`, `clear`, `--help` | Manage Lorikeet Security platform API access tokens |
+| `request-review` | `<finding-id>`, `--notes`, `--help` | Show Talon escalation instructions for human security review |
+| `version` | `--help` | Display CLI build version information (`-v`, `--version`) |
+| `help` | - | Display top-level CLI usage and flag reference (`-h`, `--help`) |
 
 ---
 
@@ -268,9 +265,9 @@ Silencing intentional design choices or false positives is simple with inline co
 const query = `SELECT * FROM accounts WHERE id = '${userId}'`;
 ```
 
-- `lory-ignore`: Silences alerts on the current line or subsequent line.
-- `lory-ignore-next-line`: Silences alerts specifically on the next line.
-- `lory-ignore-file`: Place in the first 20 lines to exclude the entire file from analysis.
+- `lory-ignore` / `lory:ignore` (or `lory-suppress` / `lory:suppress`): Silences alerts on the current line or the immediately following line.
+- `lory-ignore-next-line` / `lory:ignore-next-line` (or `lory-suppress-next-line` / `lory:suppress-next-line`): Silences alerts on the next line.
+- `lory-ignore-file` / `lory:ignore-file`: Place in the first 20 lines (with `//`, `#`, `/*`, or `<!--` comment syntax) to exclude the entire file from analysis.
 
 ---
 
@@ -319,7 +316,7 @@ Lorikeet Security is designed from the ground up for strict enterprise privacy:
 
 1. **Ephemeral Processing**: Code snippets evaluated via the cloud AI engine are processed ephemerally in-memory and are **never** logged, retained, or utilized for LLM training.
 2. **Path Anonymization**: Full local paths and workspace metadata are stripped before transmission; only base filenames (e.g. `auth.ts`) are sent for language syntax context.
-3. **Local SAST Offline Fallback**: When working in air-gapped environments or without network connectivity, `lory` automatically degrades to local deterministic rule engines.
+3. **Local SAST Offline Fallback**: When working in air-gapped environments or encountering network/transport failures (not authentication or rate-limit errors), `lory` falls back to its local deterministic rule engine (`pkg/analyzer`).
 4. **Zero Telemetry**: We collect zero background telemetry, user activity metrics, or environmental identifiers.
 
 ---

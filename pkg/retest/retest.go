@@ -2,15 +2,33 @@ package retest
 
 import (
 	"crypto/tls"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/Lorikeet-Security/lory-cli/pkg/scanner"
 	"github.com/Lorikeet-Security/lory-cli/pkg/types"
 )
+
+const (
+	// FindingsDirName is the directory used to persist CLI findings locally.
+	FindingsDirName = ".lorikeet"
+	// FindingsFileName is the filename used inside FindingsDirName.
+	FindingsFileName = "findings.json"
+)
+
+// RetestOptions configures optional retest execution behavior.
+type RetestOptions struct {
+	Insecure bool
+	RepoPath string
+}
 
 type RetestResult struct {
 	FindingID      string              `json:"finding_id"`
@@ -24,64 +42,249 @@ type RetestResult struct {
 }
 
 var (
-	registryLock    sync.RWMutex
-	findingsRegistry = map[string]types.VulnerabilityFinding{
+	registryLock     sync.RWMutex
+	findingsRegistry = map[string]types.VulnerabilityFinding{}
+	defaultFindings  = map[string]types.VulnerabilityFinding{
 		"LOR-0001": {
 			ID:          "LOR-0001",
 			Route:       "/api/v1/tenants/9999/billing",
 			Method:      "GET",
 			PoCPayload:  "GET /api/v1/tenants/9999/billing",
 			Description: "BOLA/IDOR tenant billing lookup",
+			Status:      types.StatusVerified,
 		},
 	}
 )
 
-// RegisterFinding records a vulnerability finding into the retest registry
+func normalizeFindingID(findingID string) string {
+	id := strings.ToUpper(strings.TrimSpace(findingID))
+	if id != "" && !strings.HasPrefix(id, "LOR-") {
+		id = "LOR-" + id
+	}
+	return id
+}
+
+// DefaultFindingsDir returns the default base directory (current working directory) for findings persistence.
+func DefaultFindingsDir() string {
+	cwd, err := os.Getwd()
+	if err != nil || cwd == "" {
+		return "."
+	}
+	return cwd
+}
+
+func findingsFilePath(dir string) string {
+	if strings.TrimSpace(dir) == "" {
+		dir = DefaultFindingsDir()
+	}
+	clean := filepath.Clean(dir)
+	if filepath.Base(clean) == FindingsDirName {
+		return filepath.Join(clean, FindingsFileName)
+	}
+	return filepath.Join(clean, FindingsDirName, FindingsFileName)
+}
+
+// FindFindingsFile searches startDir and its parent directories for .lorikeet/findings.json.
+func FindFindingsFile(startDir string) (string, error) {
+	if strings.TrimSpace(startDir) == "" {
+		startDir = DefaultFindingsDir()
+	}
+	absDir, err := filepath.Abs(startDir)
+	if err != nil {
+		return "", err
+	}
+
+	dir := absDir
+	for {
+		candidate := filepath.Join(dir, FindingsDirName, FindingsFileName)
+		if info, statErr := os.Stat(candidate); statErr == nil && !info.IsDir() {
+			return candidate, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return "", fmt.Errorf("findings file %s/%s not found from %s: %w", FindingsDirName, FindingsFileName, absDir, os.ErrNotExist)
+}
+
+// SaveFindings persists findings to <dir>/.lorikeet/findings.json.
+func SaveFindings(dir string, findings []types.VulnerabilityFinding) error {
+	path := findingsFilePath(dir)
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return fmt.Errorf("failed to create findings directory: %w", err)
+	}
+	toSave := findings
+	if toSave == nil {
+		toSave = []types.VulnerabilityFinding{}
+	}
+	data, err := json.MarshalIndent(toSave, "", "  ")
+	if err != nil {
+		return fmt.Errorf("failed to encode findings: %w", err)
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		return fmt.Errorf("failed to write findings file: %w", err)
+	}
+	return nil
+}
+
+func loadFindingsFromFile(path string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+
+	var list []types.VulnerabilityFinding
+	if err := json.Unmarshal(data, &list); err != nil {
+		var wrapper struct {
+			Findings []types.VulnerabilityFinding `json:"findings"`
+		}
+		if wrapErr := json.Unmarshal(data, &wrapper); wrapErr != nil {
+			return fmt.Errorf("failed to parse findings file %s: %w", path, err)
+		}
+		list = wrapper.Findings
+	}
+
+	registryLock.Lock()
+	defer registryLock.Unlock()
+	for _, f := range list {
+		id := normalizeFindingID(f.ID)
+		if id == "" {
+			continue
+		}
+		f.ID = id
+		findingsRegistry[id] = f
+	}
+	return nil
+}
+
+// LoadFindings loads persisted findings from <dir>/.lorikeet/findings.json into the in-memory registry.
+func LoadFindings(dir string) error {
+	return loadFindingsFromFile(findingsFilePath(dir))
+}
+
+// ClearFindings clears all registered/loaded findings from the in-memory registry.
+func ClearFindings() {
+	registryLock.Lock()
+	defer registryLock.Unlock()
+	findingsRegistry = map[string]types.VulnerabilityFinding{}
+}
+
+// RegisterFinding records a vulnerability finding into the retest registry.
 func RegisterFinding(f types.VulnerabilityFinding) {
 	registryLock.Lock()
 	defer registryLock.Unlock()
-	id := strings.ToUpper(strings.TrimSpace(f.ID))
-	if !strings.HasPrefix(id, "LOR-") {
-		id = "LOR-" + id
-	}
+	id := normalizeFindingID(f.ID)
+	f.ID = id
 	findingsRegistry[id] = f
 }
 
-// RegisterFindings records multiple findings into the retest registry
+// RegisterFindings records multiple findings into the retest registry.
 func RegisterFindings(findings []types.VulnerabilityFinding) {
 	for _, f := range findings {
 		RegisterFinding(f)
 	}
 }
 
-// LookupFinding retrieves a finding by ID from the registry
-func LookupFinding(findingID string) (*types.VulnerabilityFinding, error) {
+func lookupInMemory(id string) (types.VulnerabilityFinding, bool) {
 	registryLock.RLock()
 	defer registryLock.RUnlock()
-	id := strings.ToUpper(strings.TrimSpace(findingID))
-	if !strings.HasPrefix(id, "LOR-") {
-		id = "LOR-" + id
-	}
 	f, ok := findingsRegistry[id]
-	if !ok {
-		return nil, fmt.Errorf("finding %s not found in Talon findings ledger", id)
-	}
-	return &f, nil
+	return f, ok
 }
 
-// ExecuteRetest performs 1-Click Retest replay against Talon finding
-func ExecuteRetest(findingID string, targetURL string) (*RetestResult, error) {
-	startTime := time.Now()
+// GetFinding retrieves a finding by ID from memory, auto-loading .lorikeet/findings.json if present.
+func GetFinding(findingID string) (*types.VulnerabilityFinding, error) {
+	id := normalizeFindingID(findingID)
 
-	// Normalize ID
-	findingID = strings.ToUpper(strings.TrimSpace(findingID))
-	if !strings.HasPrefix(findingID, "LOR-") {
-		findingID = "LOR-" + findingID
+	if f, ok := lookupInMemory(id); ok {
+		return &f, nil
 	}
 
-	finding, err := LookupFinding(findingID)
-	if err != nil {
-		return nil, err
+	if path, err := FindFindingsFile(""); err == nil {
+		if loadErr := loadFindingsFromFile(path); loadErr == nil {
+			if f, ok := lookupInMemory(id); ok {
+				return &f, nil
+			}
+		}
+	}
+
+	if f, ok := defaultFindings[id]; ok {
+		return &f, nil
+	}
+
+	return nil, fmt.Errorf("finding %s not found in Talon findings ledger", id)
+}
+
+// LookupFinding retrieves a finding by ID from the registry (alias for GetFinding).
+func LookupFinding(findingID string) (*types.VulnerabilityFinding, error) {
+	return GetFinding(findingID)
+}
+
+// GetAllFindings returns all known findings from memory and persisted .lorikeet/findings.json (if present).
+func GetAllFindings() []types.VulnerabilityFinding {
+	if path, err := FindFindingsFile(""); err == nil {
+		_ = loadFindingsFromFile(path)
+	}
+
+	registryLock.RLock()
+	out := make([]types.VulnerabilityFinding, 0, len(findingsRegistry))
+	for _, f := range findingsRegistry {
+		out = append(out, f)
+	}
+	registryLock.RUnlock()
+
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+// ExecuteRetest performs 1-Click Retest replay against Talon finding with strict TLS verification.
+func ExecuteRetest(findingID string, targetURL string) (*RetestResult, error) {
+	return ExecuteRetestWithOptions(findingID, targetURL, RetestOptions{Insecure: false})
+}
+
+// ExecuteRetestWithOptions performs 1-Click Retest replay with configurable TLS and repository options.
+func ExecuteRetestWithOptions(findingID string, targetURL string, opts RetestOptions) (*RetestResult, error) {
+	startTime := time.Now()
+
+	findingID = normalizeFindingID(findingID)
+
+	var finding *types.VulnerabilityFinding
+	var err error
+	if strings.TrimSpace(opts.RepoPath) != "" {
+		loadedFromFile := false
+		if fpath, findErr := FindFindingsFile(opts.RepoPath); findErr == nil {
+			if loadErr := loadFindingsFromFile(fpath); loadErr == nil {
+				loadedFromFile = true
+			}
+		}
+		if loadedFromFile {
+			if f, ok := lookupInMemory(findingID); ok {
+				finding = &f
+			}
+		}
+		if finding == nil {
+			if scanned, _, scanErr := scanner.RunScan(types.ScanConfig{RepoPath: opts.RepoPath, DryRun: true}, nil); scanErr == nil && len(scanned) > 0 {
+				RegisterFindings(scanned)
+				if f, ok := lookupInMemory(findingID); ok {
+					finding = &f
+				}
+			}
+		}
+	}
+
+	if finding == nil {
+		finding, err = GetFinding(findingID)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if strings.TrimSpace(finding.Route) == "N/A" {
+		return nil, fmt.Errorf("finding %s has no HTTP route (static sink in %s:%d) and cannot be replayed via HTTP", findingID, finding.SourceFile, finding.SourceLine)
 	}
 
 	if targetURL == "" {
@@ -89,7 +292,7 @@ func ExecuteRetest(findingID string, targetURL string) (*RetestResult, error) {
 	}
 
 	method := strings.ToUpper(strings.TrimSpace(finding.Method))
-	if method == "" {
+	if method == "" || method == "N/A" {
 		method = "GET"
 	}
 
@@ -102,7 +305,7 @@ func ExecuteRetest(findingID string, targetURL string) (*RetestResult, error) {
 	client := &http.Client{
 		Timeout: 5 * time.Second,
 		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: opts.Insecure},
 		},
 	}
 
@@ -144,6 +347,11 @@ func ExecuteRetest(findingID string, targetURL string) (*RetestResult, error) {
 		newStatus = types.StatusVerified
 	}
 
+	origStatus := finding.Status
+	if origStatus == "" {
+		origStatus = types.StatusVerified
+	}
+
 	executedPoC := fmt.Sprintf("%s %s", method, fullURL)
 	if finding.PoCPayload != "" && method != "GET" {
 		executedPoC += fmt.Sprintf(" -d '%s'", finding.PoCPayload)
@@ -151,7 +359,7 @@ func ExecuteRetest(findingID string, targetURL string) (*RetestResult, error) {
 
 	return &RetestResult{
 		FindingID:      findingID,
-		OriginalStatus: types.StatusVerified,
+		OriginalStatus: origStatus,
 		NewStatus:      newStatus,
 		Resolved:       resolved,
 		DurationMs:     time.Since(startTime).Milliseconds(),

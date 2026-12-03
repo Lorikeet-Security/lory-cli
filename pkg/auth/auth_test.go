@@ -2,7 +2,6 @@ package auth_test
 
 import (
 	"encoding/json"
-	"os"
 	"testing"
 
 	"github.com/Lorikeet-Security/lory-cli/pkg/auth"
@@ -99,10 +98,12 @@ func TestOAuthTokenResponseParsing_AltFields(t *testing.T) {
 }
 
 func TestGetToken_LoadsFromCredentialsJson(t *testing.T) {
-	// Clear any environment variables that might shadow credentials.json
-	os.Unsetenv("LORIKEET_TOKEN")
-	os.Unsetenv("LORY_TOKEN")
-	os.Unsetenv("LORIKEET_API_KEY")
+	// Isolate HOME, XDG_CONFIG_HOME, and token env vars so real ~/.lorikeet is never touched
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("LORIKEET_TOKEN", "")
+	t.Setenv("LORY_TOKEN", "")
+	t.Setenv("LORIKEET_API_KEY", "")
 
 	// Save test credentials to credentials.json
 	creds := &types.AuthCredentials{

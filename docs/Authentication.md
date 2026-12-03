@@ -12,7 +12,7 @@
 | :--- | :--- | :--- |
 | **Talon OAuth 2.0 PKCE** | `lory login` | Interactive terminal sessions on local developer machines |
 | **API Key Flag** | `lory login --api-key <key>` | Standalone API key login without opening a browser |
-| **Environment Variable** | `LORIKEET_API_KEY` or `LORIKEET_TOKEN` | CI/CD pipelines, Docker containers, headless agents |
+| **Environment Variable** | `LORIKEET_TOKEN`, `LORY_TOKEN`, or `LORIKEET_API_KEY` | CI/CD pipelines, Docker containers, headless agents |
 
 ---
 
@@ -26,8 +26,9 @@ lory login
 
 ### Options & Flags
 - `--port <port>`: Specify a custom port for the local callback listener (default: `54321`). If port 54321 is occupied, `lory` automatically falls back to an ephemeral OS-assigned port.
-- `--api-key <key>`: Pass an API key directly without launching the browser.
-- `--base-url <url>`: Override the Lorikeet Security platform base URL (default: `https://lorikeetsecurity.com`).
+- `--api-key <key>`: Pass an API key directly without launching the browser (validated against the platform userinfo/whoami endpoints before saving).
+- `--base-url <url>`: Override the Lorikeet Security platform base URL used when validating `--api-key` (default: `https://lorikeetsecurity.com`).
+- `--client-id <id>`, `--auth-url <url>`, `--token-url <url>`: Override OAuth endpoints or client ID for custom Talon deployments.
 
 ### Authentication Flow
 1. `lory` starts an HTTP loopback server listening on `127.0.0.1:54321`.
@@ -47,14 +48,25 @@ lory login
 
 ---
 
-## 3. Credentials File Security
+## 3. Credentials File Security & Token Precedence
 
-Credentials are saved in:
+Credentials and standalone tokens are stored in:
 ```text
 ~/.lorikeet/credentials.json
+~/.lorikeet/token
 ```
 
-On systems conforming to XDG standards, `$XDG_CONFIG_HOME/lorikeet/credentials.json` is respected if `$HOME/.lorikeet` is unavailable.
+If `$HOME/.lorikeet` is unavailable or not writable, `lory` falls back **only** to `$XDG_CONFIG_HOME/lorikeet/` (no current-directory or `/tmp` fallback is ever used). If neither directory can be created, credential operations return an explicit error.
+
+### Resolution Order & Source Reporting
+`lory` resolves active credentials and tokens in the following priority order (reported by `lory whoami` as `Source` / `source` / `token_source`):
+1. `LORIKEET_TOKEN` environment variable (source: `LORIKEET_TOKEN`)
+2. `LORY_TOKEN` environment variable (source: `LORY_TOKEN`)
+3. `LORIKEET_API_KEY` environment variable (source: `LORIKEET_API_KEY`)
+4. `~/.lorikeet/token` (or `$XDG_CONFIG_HOME/lorikeet/token`, source: `token_file`)
+5. `~/.lorikeet/credentials.json` (or `$XDG_CONFIG_HOME/lorikeet/credentials.json`, source: `credentials_file`)
+
+If both `credentials.json` and `token` exist and hold different tokens (for example after running `lory token set`), `token_file` takes precedence so `lory whoami` matches the active bearer token.
 
 ### File Permissions
 The credentials directory and file are created with strict **`0700`** directory permissions and **`0600`** (`-rw-------`) file permissions to ensure that only the owning operating system user can read or write tokens.
@@ -76,7 +88,7 @@ The credentials directory and file are created with strict **`0700`** directory 
 
 ## 4. Identity Inspection (`lory whoami`)
 
-Inspect your currently active Talon session, token expiration, and organization context:
+Inspect your currently active Talon session, organization context, and active credential/token source (`lory status` is an alias):
 
 ```bash
 lory whoami
@@ -84,16 +96,30 @@ lory whoami
 
 ### Example Output
 ```text
-  User:         engineer@acme.com
-  Organization: Acme Security (ID: org_acme_prod)
-  Auth Method:  talon-oauth
-  Session:      Active (Expires: 2026-11-28 19:30:00)
-  Token:        talon_token_94a8... [VALID]
+Active Lorikeet Session:
+  User:        engineer@acme.com
+  Org:         Acme Security (org_acme_prod)
+  Auth Method: talon-oauth
+  Source:      credentials_file
+  Session:     Active (Synced with Talon Graph)
 ```
 
 To output machine-readable JSON (useful for scripts):
 ```bash
 lory whoami --format=json
+```
+
+```json
+{
+  "authenticated": true,
+  "user_email": "engineer@acme.com",
+  "org_name": "Acme Security",
+  "org_id": "org_acme_prod",
+  "auth_method": "talon-oauth",
+  "source": "credentials_file",
+  "has_token": true,
+  "token_source": "credentials_file"
+}
 ```
 
 ---
@@ -106,7 +132,7 @@ To clear stored session tokens and revoke active credentials:
 lory logout
 ```
 
-This immediately deletes `~/.lorikeet/credentials.json` and purges any in-memory cached tokens.
+This immediately deletes `~/.lorikeet/credentials.json` and `~/.lorikeet/token` (or their `$XDG_CONFIG_HOME/lorikeet/` equivalents).
 
 ---
 

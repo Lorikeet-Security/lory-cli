@@ -3,6 +3,7 @@ package analyzer
 import (
 	"fmt"
 	"os"
+	pathpkg "path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -13,7 +14,8 @@ import (
 var (
 	// Route regexes for common web frameworks
 	expressRouteRegex = regexp.MustCompile(`(?:app|router)\.(get|post|put|delete|patch)\(\s*['"]([^'"]+)['"]`)
-	fastapiRouteRegex = regexp.MustCompile(`@app\.(get|post|put|delete|patch)\(\s*['"]([^'"]+)['"]`)
+	fastapiRouteRegex = regexp.MustCompile(`@(?:app|router)\.(get|post|put|delete|patch)\(\s*['"]([^'"]+)['"]`)
+	flaskRouteRegex   = regexp.MustCompile(`@(?:app|bp|blueprint)\.route\(\s*['"]([^'"]+)['"]`)
 	ginRouteRegex     = regexp.MustCompile(`(?:r|router|api|v1)\.(GET|POST|PUT|DELETE|PATCH)\(\s*['"]([^'"]+)['"]`)
 	nextRouteRegex    = regexp.MustCompile(`export\s+(?:async\s+)?function\s+(GET|POST|PUT|DELETE|PATCH)`)
 
@@ -45,20 +47,29 @@ type WhiteBoxFinding struct {
 
 // IsTestFile checks if a file path belongs to tests, test fixtures, or specs
 func IsTestFile(path string) bool {
-	lower := strings.ToLower(path)
-	base := strings.ToLower(filepath.Base(path))
+	normalized := strings.ReplaceAll(path, "\\", "/")
+	lower := strings.ToLower(normalized)
+	base := pathpkg.Base(lower)
 	return strings.HasSuffix(base, "_test.go") ||
 		strings.HasSuffix(base, ".test.js") ||
 		strings.HasSuffix(base, ".test.ts") ||
 		strings.HasSuffix(base, ".test.jsx") ||
 		strings.HasSuffix(base, ".test.tsx") ||
+		strings.HasSuffix(base, ".test.mjs") ||
+		strings.HasSuffix(base, ".test.cjs") ||
 		strings.HasSuffix(base, ".spec.js") ||
 		strings.HasSuffix(base, ".spec.ts") ||
 		strings.HasSuffix(base, ".spec.jsx") ||
 		strings.HasSuffix(base, ".spec.tsx") ||
+		strings.HasSuffix(base, ".spec.mjs") ||
+		strings.HasSuffix(base, ".spec.cjs") ||
+		strings.HasPrefix(lower, "test/") ||
 		strings.Contains(lower, "/test/") ||
+		strings.HasPrefix(lower, "tests/") ||
 		strings.Contains(lower, "/tests/") ||
+		strings.HasPrefix(lower, "fixtures/") ||
 		strings.Contains(lower, "/fixtures/") ||
+		strings.HasPrefix(lower, "__tests__/") ||
 		strings.Contains(lower, "/__tests__/")
 }
 
@@ -69,7 +80,8 @@ func isRegexDefinition(line string) bool {
 		strings.Contains(line, "RegExp(") ||
 		strings.HasPrefix(trimmed, "//") ||
 		strings.HasPrefix(trimmed, "/*") ||
-		strings.HasPrefix(trimmed, "*")
+		strings.HasPrefix(trimmed, "*") ||
+		strings.HasPrefix(trimmed, "#")
 }
 
 type FindingCallback func(wb WhiteBoxFinding, route *types.EndpointRoute)
@@ -117,8 +129,6 @@ func AnalyzeRepositoryStream(repoPath string, onFinding FindingCallback) (*Analy
 		".dotnet":       true,
 		".kube":         true,
 		".ssh":          true,
-		"go":            true,
-		"mod":           true,
 		"target":        true,
 		"__pycache__":    true,
 		".tox":          true,
@@ -129,7 +139,7 @@ func AnalyzeRepositoryStream(repoPath string, onFinding FindingCallback) (*Analy
 	}
 
 	homeDir, _ := os.UserHomeDir()
-	if absPath == homeDir {
+	if homeDir != "" && absPath == homeDir {
 		ignoredDirs["Desktop"] = true
 		ignoredDirs["Documents"] = true
 		ignoredDirs["Downloads"] = true
@@ -137,6 +147,7 @@ func AnalyzeRepositoryStream(repoPath string, onFinding FindingCallback) (*Analy
 		ignoredDirs["Pictures"] = true
 		ignoredDirs["Videos"] = true
 		ignoredDirs["Development"] = true
+		ignoredDirs["go"] = true
 	}
 
 	customIgnore := LoadIgnorePatterns(absPath)
@@ -162,7 +173,8 @@ func AnalyzeRepositoryStream(repoPath string, onFinding FindingCallback) (*Analy
 			return nil
 		}
 
-		if DetectLanguage(path) == "" {
+		lang := DetectLanguage(path)
+		if lang == "" {
 			return nil
 		}
 
@@ -173,68 +185,101 @@ func AnalyzeRepositoryStream(repoPath string, onFinding FindingCallback) (*Analy
 			return nil
 		}
 		content := string(fileBytes)
-		if IsFileIgnored(content) || IsTestFile(path) {
+		testCheckPath := relPath
+		if relPath == "." {
+			testCheckPath = path
+		}
+		if IsFileIgnored(content) || IsTestFile(testCheckPath) {
 			return nil
 		}
 
+		isJSTS := lang == "javascript" || lang == "javascriptreact" || lang == "typescript" || lang == "typescriptreact"
 		lines := strings.Split(content, "\n")
 		// 1. First pass: route extraction for this file
 		for lineIdx, line := range lines {
 			lineNum := lineIdx + 1
-
-			// Route extraction: Express / Node
-			if matches := expressRouteRegex.FindStringSubmatch(line); len(matches) > 2 {
-				frameworkSet["Express.js"] = true
-				result.Routes = append(result.Routes, types.EndpointRoute{
-					Method:       strings.ToUpper(matches[1]),
-					Path:         matches[2],
-					FilePath:     relPath,
-					LineNumber:   lineNum,
-					Framework:    "Express.js",
-					AuthRequired: strings.Contains(line, "auth") || strings.Contains(line, "protect"),
-				})
+			if isRegexDefinition(line) {
+				continue
 			}
 
-			// Route extraction: FastAPI
-			if matches := fastapiRouteRegex.FindStringSubmatch(line); len(matches) > 2 {
-				frameworkSet["FastAPI"] = true
-				result.Routes = append(result.Routes, types.EndpointRoute{
-					Method:       strings.ToUpper(matches[1]),
-					Path:         matches[2],
-					FilePath:     relPath,
-					LineNumber:   lineNum,
-					Framework:    "FastAPI",
-					AuthRequired: strings.Contains(line, "Depends(get_current_user)"),
-				})
-			}
-
-			// Route extraction: Go Gin
-			if matches := ginRouteRegex.FindStringSubmatch(line); len(matches) > 2 {
-				frameworkSet["Gin (Go)"] = true
-				result.Routes = append(result.Routes, types.EndpointRoute{
-					Method:       strings.ToUpper(matches[1]),
-					Path:         matches[2],
-					FilePath:     relPath,
-					LineNumber:   lineNum,
-					Framework:    "Gin",
-					AuthRequired: strings.Contains(line, "AuthMiddleware"),
-				})
-			}
-
-			// Route extraction: Next.js App Router (route.ts / route.js / route.mts / route.mjs)
-			if strings.Contains(path, "app") && (strings.HasSuffix(path, "route.ts") || strings.HasSuffix(path, "route.js") || strings.HasSuffix(path, "route.mts") || strings.HasSuffix(path, "route.mjs")) {
-				if matches := nextRouteRegex.FindStringSubmatch(line); len(matches) > 1 {
-					frameworkSet["Next.js"] = true
-					// Infer route path from directory
-					dir := filepath.Dir(relPath)
-					webRoute := "/" + strings.ReplaceAll(strings.TrimPrefix(dir, "app/"), "api/", "api/")
+			// Route extraction: Express / Node (JS/TS only)
+			if isJSTS {
+				if matches := expressRouteRegex.FindStringSubmatch(line); len(matches) > 2 {
+					frameworkSet["Express.js"] = true
 					result.Routes = append(result.Routes, types.EndpointRoute{
-						Method:       matches[1],
-						Path:         webRoute,
+						Method:       strings.ToUpper(matches[1]),
+						Path:         matches[2],
 						FilePath:     relPath,
 						LineNumber:   lineNum,
-						Framework:    "Next.js App Router",
-						AuthRequired: false,
+						Framework:    "Express.js",
+						AuthRequired: strings.Contains(line, "auth") || strings.Contains(line, "protect"),
+					})
+				}
+
+				// Route extraction: Next.js App Router (route.ts / route.js / route.mts / route.mjs)
+				if strings.Contains(filepath.ToSlash(path), "app") && (strings.HasSuffix(path, "route.ts") || strings.HasSuffix(path, "route.js") || strings.HasSuffix(path, "route.mts") || strings.HasSuffix(path, "route.mjs")) {
+					if matches := nextRouteRegex.FindStringSubmatch(line); len(matches) > 1 {
+						frameworkSet["Next.js"] = true
+						// Infer route path from directory
+						dir := filepath.ToSlash(filepath.Dir(relPath))
+						webRoute := "/" + strings.ReplaceAll(strings.TrimPrefix(dir, "app/"), "api/", "api/")
+						result.Routes = append(result.Routes, types.EndpointRoute{
+							Method:       matches[1],
+							Path:         webRoute,
+							FilePath:     relPath,
+							LineNumber:   lineNum,
+							Framework:    "Next.js App Router",
+							AuthRequired: false,
+						})
+					}
+				}
+			}
+
+			// Route extraction: FastAPI / Flask (Python only)
+			if lang == "python" {
+				if matches := fastapiRouteRegex.FindStringSubmatch(line); len(matches) > 2 {
+					frameworkSet["FastAPI"] = true
+					result.Routes = append(result.Routes, types.EndpointRoute{
+						Method:       strings.ToUpper(matches[1]),
+						Path:         matches[2],
+						FilePath:     relPath,
+						LineNumber:   lineNum,
+						Framework:    "FastAPI",
+						AuthRequired: strings.Contains(line, "Depends(get_current_user)"),
+					})
+				}
+				if matches := flaskRouteRegex.FindStringSubmatch(line); len(matches) > 1 {
+					frameworkSet["Flask"] = true
+					method := "GET"
+					upperLine := strings.ToUpper(line)
+					for _, m := range []string{"POST", "PUT", "DELETE", "PATCH"} {
+						if strings.Contains(upperLine, m) {
+							method = m
+							break
+						}
+					}
+					result.Routes = append(result.Routes, types.EndpointRoute{
+						Method:       method,
+						Path:         matches[1],
+						FilePath:     relPath,
+						LineNumber:   lineNum,
+						Framework:    "Flask",
+						AuthRequired: strings.Contains(line, "login_required"),
+					})
+				}
+			}
+
+			// Route extraction: Go Gin (Go only)
+			if lang == "go" {
+				if matches := ginRouteRegex.FindStringSubmatch(line); len(matches) > 2 {
+					frameworkSet["Gin (Go)"] = true
+					result.Routes = append(result.Routes, types.EndpointRoute{
+						Method:       strings.ToUpper(matches[1]),
+						Path:         matches[2],
+						FilePath:     relPath,
+						LineNumber:   lineNum,
+						Framework:    "Gin",
+						AuthRequired: strings.Contains(line, "AuthMiddleware"),
 					})
 				}
 			}
@@ -245,7 +290,7 @@ func AnalyzeRepositoryStream(repoPath string, onFinding FindingCallback) (*Analy
 			lineNum := lineIdx + 1
 
 			// Vulnerability Sink detection (skip regex definitions, test files, and ignored lines)
-			if isRegexDefinition(line) || IsTestFile(path) || IsLineIgnored(lines, lineNum) {
+			if isRegexDefinition(line) || IsTestFile(testCheckPath) || IsLineIgnored(lines, lineNum) {
 				continue
 			}
 
@@ -294,7 +339,7 @@ func AnalyzeRepositoryStream(repoPath string, onFinding FindingCallback) (*Analy
 			}
 
 			// Vulnerability Sink: Hardcoded Credential
-			if hardcodedSecret.MatchString(line) && !strings.Contains(strings.ToLower(path), "test") {
+			if hardcodedSecret.MatchString(line) && !IsTestFile(testCheckPath) {
 				emitFinding(WhiteBoxFinding{
 					Category:    "Hardcoded Sensitive Credential",
 					Description: "High-entropy secret or API key committed in cleartext source file",

@@ -42,6 +42,11 @@ func GenerateSARIF(findings []types.VulnerabilityFinding) ([]byte, error) {
 			})
 		}
 
+		startLine := f.SourceLine
+		if startLine < 1 {
+			startLine = 1
+		}
+
 		results = append(results, map[string]interface{}{
 			"ruleId":  f.ID,
 			"level":   ruleLevel,
@@ -53,7 +58,7 @@ func GenerateSARIF(findings []types.VulnerabilityFinding) ([]byte, error) {
 							"uri": f.SourceFile,
 						},
 						"region": map[string]interface{}{
-							"startLine": f.SourceLine,
+							"startLine": startLine,
 						},
 					},
 				},
