@@ -2,20 +2,76 @@ package cmd
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/Lorikeet-Security/lory-cli/pkg/auth"
 	"github.com/Lorikeet-Security/lory-cli/pkg/client"
 	"github.com/Lorikeet-Security/lory-cli/pkg/tui"
+	"github.com/Lorikeet-Security/lory-cli/pkg/types"
 	"github.com/Lorikeet-Security/lory-cli/pkg/webscan"
 )
 
+var nonWebFileExtensions = map[string]bool{
+	".go":     true,
+	".js":     true,
+	".jsx":    true,
+	".ts":     true,
+	".tsx":    true,
+	".mjs":    true,
+	".cjs":    true,
+	".mts":    true,
+	".cts":    true,
+	".py":     true,
+	".rb":     true,
+	".java":   true,
+	".rs":     true,
+	".c":      true,
+	".h":      true,
+	".cpp":    true,
+	".hpp":    true,
+	".cs":     true,
+	".php":    true,
+	".swift":  true,
+	".kt":     true,
+	".scala":  true,
+	".sh":     true,
+	".bash":   true,
+	".zsh":    true,
+	".yaml":   true,
+	".yml":    true,
+	".json":   true,
+	".toml":   true,
+	".xml":    true,
+	".html":   true,
+	".css":    true,
+	".scss":   true,
+	".sql":    true,
+	".md":     true,
+	".txt":    true,
+	".env":    true,
+	".tf":     true,
+	".hcl":    true,
+	".vue":    true,
+	".svelte": true,
+	".mod":    true,
+	".sum":    true,
+	".lock":   true,
+}
+
 func IsWebTarget(target string) bool {
+	if target == "" || strings.HasPrefix(target, "-") {
+		return false
+	}
+
 	// 1. Explicit web schemes are always web targets
 	if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") {
 		return true
@@ -31,13 +87,21 @@ func IsWebTarget(target string) bool {
 		return false
 	}
 
-	// 4. Localhost or loopback endpoints
+	// 4. Localhost or loopback endpoints (exact or with :port)
 	lower := strings.ToLower(target)
-	if strings.HasPrefix(lower, "localhost") || strings.HasPrefix(lower, "127.0.0.1") || strings.HasPrefix(lower, "0.0.0.0") {
-		return true
+	for _, host := range []string{"localhost", "127.0.0.1", "0.0.0.0"} {
+		if lower == host || strings.HasPrefix(lower, host+":") {
+			return true
+		}
 	}
 
-	// 5. Hostname or host:port combinations
+	// 5. Common source, config, or doc filenames must not be misclassified as domains
+	ext := strings.ToLower(filepath.Ext(target))
+	if nonWebFileExtensions[ext] {
+		return false
+	}
+
+	// 6. Hostname or host:port combinations
 	u, err := url.Parse("http://" + target)
 	if err == nil && u.Host != "" && (strings.Contains(u.Host, ".") || strings.Contains(u.Host, ":")) {
 		return true
@@ -48,35 +112,17 @@ func IsWebTarget(target string) bool {
 
 func RunScan(args []string) error {
 	fs := flag.NewFlagSet("scan", flag.ContinueOnError)
-	baseURLFlag := fs.String("base-url", client.DefaultBaseURL, "Base URL of Lorikeet Security platform")
-	formatFlag := fs.String("format", "table", "Output format: table, json, mcp")
-	outputMCPFlag := fs.Bool("output-mcp", false, "Output scan findings in spec-compliant MCP resource format")
+	common := registerCommonScanFlags(fs, "table")
 	fixFlag := fs.Bool("fix", false, "Apply quick fixes if scanning code files")
+	insecureFlag := fs.Bool("insecure", false, "Skip TLS certificate verification on web scan")
 
-	// Partition arguments so flags are parsed even if target precedes them (e.g. `lory scan <target> [flags]`)
-	var flagArgs, posArgs []string
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if strings.HasPrefix(arg, "-") {
-			flagArgs = append(flagArgs, arg)
-			if !strings.Contains(arg, "=") && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-				flagName := strings.TrimLeft(arg, "-")
-				switch flagName {
-				case "base-url", "format":
-					i++
-					flagArgs = append(flagArgs, args[i])
-				}
-			}
-		} else {
-			posArgs = append(posArgs, arg)
-		}
-	}
-	reordered := append(flagArgs, posArgs...)
-
-	if err := fs.Parse(reordered); err != nil {
-		if err == flag.ErrHelp {
+	if err := parseFlagsReordered(fs, args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
+		return err
+	}
+	if err := common.validate(); err != nil {
 		return err
 	}
 
@@ -84,65 +130,102 @@ func RunScan(args []string) error {
 	target := "."
 	if len(targets) > 0 {
 		target = targets[0]
+	} else {
+		targets = []string{"."}
 	}
 
 	// 1. If target is a Web URL, execute PTaaS Web Security Scan via platform scan-api.php
 	if IsWebTarget(target) {
-		if *formatFlag == "table" {
+		if common.Format == "table" {
 			tui.PrintBanner()
 			tui.Spin(fmt.Sprintf("Running Lorikeet PTaaS Web Security Scan against %s...", target), 500)
 		}
 
-		token := auth.GetToken()
-		cli := client.NewLoryClient(*baseURLFlag, token)
+		token := common.Token
+		if token == "" {
+			token = auth.GetToken()
+		}
+		cli := client.NewLoryClient(common.BaseURL, token)
+		if *insecureFlag {
+			cli.HTTPClient.Transport = &http.Transport{
+				TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+			}
+		}
+
 		res, err := webscan.ScanTargetURLWithClient(context.Background(), cli, target)
 		if err != nil {
 			return fmt.Errorf("web scan failed: %w", err)
 		}
 
-		if *outputMCPFlag || *formatFlag == "mcp" {
+		switch common.Format {
+		case "mcp":
 			mcpPayload := map[string]interface{}{
 				"uri":      fmt.Sprintf("lorikeet://web-scan/%s", target),
 				"name":     "Lory Web Security Scan Results",
 				"mimeType": "application/json",
 				"text":     res,
 			}
-			data, _ := json.MarshalIndent(mcpPayload, "", "  ")
+			data, marshalErr := json.MarshalIndent(mcpPayload, "", "  ")
+			if marshalErr != nil {
+				return marshalErr
+			}
 			fmt.Println(string(data))
-			return nil
-		}
-
-		if *formatFlag == "json" {
-			data, _ := json.MarshalIndent(res, "", "  ")
+		case "json":
+			data, marshalErr := json.MarshalIndent(res, "", "  ")
+			if marshalErr != nil {
+				return marshalErr
+			}
 			fmt.Println(string(data))
-			return nil
+		case "text":
+			fmt.Printf("Target: %s\nScore: %d/100\n", res.Target, res.Score)
+			for _, cat := range res.Categories {
+				for _, chk := range cat.Checks {
+					fmt.Printf("[%s] %s - %s: %s\n", strings.ToUpper(chk.Status), cat.Name, chk.Name, chk.Detail)
+				}
+			}
+		case "table":
+			tui.RenderWebScanResult(res)
+			if res.Score >= 70 {
+				fmt.Printf("%s[Lorikeet Trust Badge]%s Assessment complete (%d/100). Run %s`lory badge %s`%s to generate your verified footer badge.\n", tui.ColorCyan, tui.ColorReset, res.Score, tui.ColorBold, res.Target, tui.ColorReset)
+			}
+
+			findingCount := 0
+			for _, cat := range res.Categories {
+				for _, chk := range cat.Checks {
+					if chk.Status == "fail" || chk.Status == "warn" {
+						findingCount++
+					}
+				}
+			}
+			tui.RenderPLGUpsell(findingCount, token != "", target)
 		}
 
-		tui.RenderWebScanResult(res)
-		if res.Score >= 70 {
-			fmt.Printf("%s[Lorikeet Trust Badge]%s Assessment complete (%d/100). Run %s`lory badge %s`%s to generate your verified footer badge.\n", tui.ColorCyan, tui.ColorReset, res.Score, tui.ColorBold, res.Target, tui.ColorReset)
-		}
-
-		findingCount := 0
+		severities := make([]types.Severity, 0)
 		for _, cat := range res.Categories {
 			for _, chk := range cat.Checks {
-				if chk.Status == "fail" || chk.Status == "warn" {
-					findingCount++
+				switch strings.ToLower(chk.Status) {
+				case "fail":
+					severities = append(severities, types.SeverityHigh)
+				case "warn":
+					severities = append(severities, types.SeverityMedium)
 				}
 			}
 		}
-		tui.RenderPLGUpsell(findingCount, token != "", target)
-		return nil
+		return checkFailOnGate(common.FailOn, severities, false, "lory scan")
 	}
 
-	// 2. Otherwise target is a local file or repository - run Lory AI Code Review
-	reviewArgs := []string{fmt.Sprintf("--format=%s", *formatFlag), fmt.Sprintf("--base-url=%s", *baseURLFlag)}
+	// 2. Otherwise target is a local file or repository - verify it exists first
+	if _, statErr := os.Stat(target); statErr != nil {
+		return fmt.Errorf("file not found: %s (pass https://%s explicitly to scan a web host)", target, target)
+	}
+
+	reviewArgs := common.toReviewArgs()
 	if *fixFlag {
 		reviewArgs = append(reviewArgs, "--fix")
 	}
-	if *outputMCPFlag {
-		reviewArgs = append(reviewArgs, "--output-mcp")
+	if *insecureFlag {
+		reviewArgs = append(reviewArgs, "--insecure")
 	}
-	reviewArgs = append(reviewArgs, target)
+	reviewArgs = append(reviewArgs, targets...)
 	return RunReview(reviewArgs)
 }

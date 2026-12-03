@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Lorikeet-Security/lory-cli/pkg/auth"
 )
@@ -52,6 +53,26 @@ elif mode == "jwttoken":
     p = base64.urlsafe_b64encode(json.dumps({"user_email":"tok@example.com","company_name":"TokOrg","company_id":"cid_tok"}).encode()).decode().rstrip("=")
     jwt = f"eyJhbGciOiJub25lIn0.{p}.sig"
     target = f"{redir}?token={jwt}&state={state}"
+elif mode == "emptystate":
+    target = f"{redir}?code=authcode123"
+elif mode == "concurrentbad":
+    import threading
+    urls = [
+        f"{redir}?code=authcode123&state=wrong1",
+        f"{redir}?code=authcode123",
+        f"{redir}?error=access_denied&state={state}",
+    ]
+    def hit(u):
+        try:
+            urllib.request.urlopen(u, timeout=5).read()
+        except Exception:
+            pass
+    threads = [threading.Thread(target=hit, args=(u,)) for u in urls]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    sys.exit(0)
 else:
     target = redir
 try:
@@ -380,5 +401,179 @@ func TestLoginSSO_FlowsWithMockServer(t *testing.T) {
 }
 
 func TestAuth_KnownBugs(t *testing.T) {
-	t.Skip("Known bug: LoginSSO skips state validation when incomingState is empty (CSRF bypass), TestGetToken_LoadsFromCredentialsJson in auth_test.go does not isolate HOME, and LoadCredentials ignores LORIKEET_TOKEN / token file")
+	// 1. Regression test for Issue #55: LoginSSO rejects missing/empty state (no CSRF bypass)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	isolateAuthEnv(t)
+	installFakeXdgOpen(t, "emptystate")
+	if _, err := auth.LoginSSO(0, "cid", srv.URL+"/auth", srv.URL+"/token"); err == nil || !strings.Contains(err.Error(), "state mismatch") {
+		t.Fatalf("expected state mismatch on empty state, got %v", err)
+	}
+
+	// 2. Regression test for Issue #55: concurrent bad /callback hits must not deadlock LoginSSO
+	isolateAuthEnv(t)
+	installFakeXdgOpen(t, "concurrentbad")
+	done := make(chan error, 1)
+	go func() {
+		_, err := auth.LoginSSO(0, "cid", srv.URL+"/auth", srv.URL+"/token")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatalf("expected error from concurrent bad callbacks, got nil")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("LoginSSO deadlocked on concurrent bad /callback requests")
+	}
+
+	// 3. Regression test for Issue #63: LoadCredentials & LoadEffectiveCredentials & GetTokenWithSource
+	// honor LORIKEET_TOKEN, LORY_TOKEN, and token file.
+	isolateAuthEnv(t)
+	t.Setenv("LORIKEET_TOKEN", "lk_env_tok_123")
+	creds, src, err := auth.LoadEffectiveCredentials()
+	if err != nil || creds.AccessToken != "lk_env_tok_123" || src != "LORIKEET_TOKEN" {
+		t.Fatalf("unexpected LORIKEET_TOKEN LoadEffectiveCredentials: creds=%+v src=%q err=%v", creds, src, err)
+	}
+	if tok, tokSrc := auth.GetTokenWithSource(); tok != "lk_env_tok_123" || tokSrc != "LORIKEET_TOKEN" {
+		t.Fatalf("unexpected GetTokenWithSource for LORIKEET_TOKEN: (%q, %q)", tok, tokSrc)
+	}
+	t.Setenv("LORIKEET_TOKEN", "")
+
+	t.Setenv("LORY_TOKEN", "lory_env_tok_456")
+	creds, err = auth.LoadCredentials()
+	if err != nil || creds.AccessToken != "lory_env_tok_456" {
+		t.Fatalf("unexpected LORY_TOKEN LoadCredentials: creds=%+v err=%v", creds, err)
+	}
+	if tok, tokSrc := auth.GetTokenWithSource(); tok != "lory_env_tok_456" || tokSrc != "LORY_TOKEN" {
+		t.Fatalf("unexpected GetTokenWithSource for LORY_TOKEN: (%q, %q)", tok, tokSrc)
+	}
+	t.Setenv("LORY_TOKEN", "")
+
+	if err := auth.SetToken("file_only_tok_789"); err != nil {
+		t.Fatalf("SetToken failed: %v", err)
+	}
+	creds, src, err = auth.LoadEffectiveCredentials()
+	if err != nil || creds.AccessToken != "file_only_tok_789" || src != "token_file" || creds.AuthMethod != "token_file" {
+		t.Fatalf("unexpected token_file LoadEffectiveCredentials: creds=%+v src=%q err=%v", creds, src, err)
+	}
+	if tok, tokSrc := auth.GetTokenWithSource(); tok != "file_only_tok_789" || tokSrc != "token_file" {
+		t.Fatalf("unexpected GetTokenWithSource for token_file: (%q, %q)", tok, tokSrc)
+	}
+}
+
+func TestConfigDirHardening_NoCwdOrTmpFallback(t *testing.T) {
+	cwdDir := t.TempDir()
+	origDir, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("Getwd failed: %v", err)
+	}
+	if err := os.Chdir(cwdDir); err != nil {
+		t.Fatalf("Chdir failed: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origDir) })
+
+	tmpRoot := t.TempDir()
+	t.Setenv("TMPDIR", tmpRoot)
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("LORIKEET_TOKEN", "")
+	t.Setenv("LORY_TOKEN", "")
+	t.Setenv("LORIKEET_API_KEY", "")
+
+	if err := auth.SetToken("should_fail"); err == nil {
+		t.Errorf("expected SetToken to fail when HOME and XDG_CONFIG_HOME are unset")
+	}
+	if _, err := auth.LoginWithAPIKey("should_fail"); err == nil {
+		t.Errorf("expected LoginWithAPIKey to fail when HOME and XDG_CONFIG_HOME are unset")
+	}
+	if err := auth.ClearToken(); err == nil {
+		t.Errorf("expected ClearToken to fail when HOME and XDG_CONFIG_HOME are unset")
+	}
+	if err := auth.ClearCredentials(); err == nil {
+		t.Errorf("expected ClearCredentials to fail when HOME and XDG_CONFIG_HOME are unset")
+	}
+	if _, err := os.Stat(filepath.Join(cwdDir, ".lorikeet")); !os.IsNotExist(err) {
+		t.Errorf("CWD .lorikeet fallback must not be created")
+	}
+	if _, err := os.Stat(filepath.Join(tmpRoot, ".lorikeet")); !os.IsNotExist(err) {
+		t.Errorf("TempDir .lorikeet fallback must not be created")
+	}
+	if _, err := os.Stat(filepath.Join(tmpRoot, "lory_token")); !os.IsNotExist(err) {
+		t.Errorf("TempDir lory_token fallback must not be created")
+	}
+}
+
+func TestValidateAndLoginWithAPIKeyWithBaseURL(t *testing.T) {
+	home := isolateAuthEnv(t)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authHdr := r.Header.Get("Authorization")
+		switch r.URL.Path {
+		case "/talon/mcp/oauth/userinfo":
+			switch authHdr {
+			case "Bearer valid-key":
+				_ = json.NewEncoder(w).Encode(auth.UserInfo{
+					Email:       "api@example.com",
+					CompanyName: "API Corp",
+					CompanyID:   "org_api_1",
+				})
+			case "Bearer empty-json-key":
+				_, _ = w.Write([]byte(`{}`))
+			case "Bearer forbidden-key":
+				w.WriteHeader(http.StatusForbidden)
+			default:
+				w.WriteHeader(http.StatusUnauthorized)
+			}
+		case "/talon/api/whoami":
+			switch authHdr {
+			case "Bearer valid-key":
+				_ = json.NewEncoder(w).Encode(auth.UserInfo{Email: "api@example.com"})
+			case "Bearer empty-json-key":
+				_, _ = w.Write([]byte(`{}`))
+			case "Bearer forbidden-key":
+				w.WriteHeader(http.StatusForbidden)
+			default:
+				w.WriteHeader(http.StatusUnauthorized)
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	// Invalid / unauthorized keys must be rejected and NOT saved to disk
+	for _, badKey := range []string{"", "bad-key", "forbidden-key", "empty-json-key"} {
+		if _, err := auth.LoginWithAPIKeyWithBaseURL(srv.URL, badKey); err == nil {
+			t.Errorf("expected LoginWithAPIKeyWithBaseURL to reject %q", badKey)
+		}
+		if _, err := os.Stat(filepath.Join(home, ".lorikeet", "credentials.json")); !os.IsNotExist(err) {
+			t.Errorf("invalid key %q must not save credentials.json", badKey)
+		}
+		if _, err := os.Stat(filepath.Join(home, ".lorikeet", "token")); !os.IsNotExist(err) {
+			t.Errorf("invalid key %q must not save token", badKey)
+		}
+	}
+
+	if _, err := auth.ValidateAPIKey(context.Background(), srv.URL, "bad-key"); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Errorf("expected 401 error from ValidateAPIKey, got %v", err)
+	}
+	if _, err := auth.ValidateAPIKey(context.Background(), srv.URL, "forbidden-key"); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Errorf("expected 403 error from ValidateAPIKey, got %v", err)
+	}
+
+	creds, err := auth.LoginWithAPIKeyWithBaseURL(srv.URL, "valid-key")
+	if err != nil {
+		t.Fatalf("expected valid API key to succeed, got %v", err)
+	}
+	if creds.UserEmail != "api@example.com" || creds.OrgName != "API Corp" || creds.OrgID != "org_api_1" {
+		t.Fatalf("unexpected validated credentials: %+v", creds)
+	}
+	loaded, src, err := auth.LoadEffectiveCredentials()
+	if err != nil || src != "credentials_file" || loaded.AccessToken != "valid-key" {
+		t.Fatalf("expected saved credentials after valid login: loaded=%+v src=%q err=%v", loaded, src, err)
+	}
 }

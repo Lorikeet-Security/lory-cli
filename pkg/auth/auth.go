@@ -25,6 +25,7 @@ import (
 
 const (
 	DefaultSSOPort     = 54321
+	DefaultPlatformURL = "https://lorikeetsecurity.com"
 	TalonOAuthAuthURL  = "https://lorikeetsecurity.com/talon/mcp/oauth/authorize"
 	TalonOAuthTokenURL = "https://lorikeetsecurity.com/talon/mcp/oauth/token"
 	DefaultClientID    = "nXAJUzhrz6lh6MoWskBKVg"
@@ -66,6 +67,9 @@ type UserInfoResponse struct {
 	Sub         string `json:"sub"`
 	Subject     string `json:"subject"`
 }
+
+// UserInfo is an alias for UserInfoResponse.
+type UserInfo = UserInfoResponse
 
 const callbackHTMLTemplate = `<!DOCTYPE html>
 <html lang="en">
@@ -196,6 +200,58 @@ func renderCallbackHTML(userDisplay string) string {
 	return strings.Replace(callbackHTMLTemplate, "{{USER_DISPLAY}}", html.EscapeString(userDisplay), 1)
 }
 
+func normalizeUserInfo(info *UserInfoResponse) {
+	if info.Email == "" && info.UserEmail != "" {
+		info.Email = info.UserEmail
+	}
+	if info.Email == "" && strings.Contains(info.Sub, "@") {
+		info.Email = info.Sub
+	}
+	if info.Email == "" && strings.Contains(info.Subject, "@") {
+		info.Email = info.Subject
+	}
+	if info.CompanyName == "" && info.OrgName != "" {
+		info.CompanyName = info.OrgName
+	}
+	if info.CompanyID == "" && info.OrgID != "" {
+		info.CompanyID = info.OrgID
+	}
+}
+
+func fetchUserInfoEndpoint(ctx context.Context, client *http.Client, fullURL, accessToken string) (*UserInfoResponse, int, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", fullURL, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	req.Header.Set("Authorization", "Bearer "+accessToken)
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "Lorikeet-Lory-CLI/1.2.5")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, resp.StatusCode, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, resp.StatusCode, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+
+	var info UserInfoResponse
+	if err := json.Unmarshal(body, &info); err != nil {
+		return nil, resp.StatusCode, err
+	}
+	normalizeUserInfo(&info)
+	if info.Email == "" && info.CompanyName == "" && info.CompanyID == "" && info.Sub == "" && info.Subject == "" {
+		return nil, resp.StatusCode, fmt.Errorf("empty userinfo response")
+	}
+	return &info, resp.StatusCode, nil
+}
+
 // FetchUserInfo queries platform userinfo / whoami endpoints
 func FetchUserInfo(ctx context.Context, baseDomain, accessToken string) (*UserInfoResponse, error) {
 	endpoints := []string{
@@ -206,46 +262,55 @@ func FetchUserInfo(ctx context.Context, baseDomain, accessToken string) (*UserIn
 	client := &http.Client{Timeout: 10 * time.Second}
 	for _, ep := range endpoints {
 		fullURL := strings.TrimRight(baseDomain, "/") + ep
-		req, err := http.NewRequestWithContext(ctx, "GET", fullURL, nil)
-		if err != nil {
-			continue
-		}
-		req.Header.Set("Authorization", "Bearer "+accessToken)
-		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", "Lorikeet-Lory-CLI/1.2.5")
-
-		resp, err := client.Do(req)
-		if err != nil {
-			continue
-		}
-		defer resp.Body.Close()
-
-		if resp.StatusCode == http.StatusOK {
-			body, _ := io.ReadAll(resp.Body)
-			var info UserInfoResponse
-			if err := json.Unmarshal(body, &info); err == nil {
-				if info.Email == "" && info.UserEmail != "" {
-					info.Email = info.UserEmail
-				}
-				if info.Email == "" && strings.Contains(info.Sub, "@") {
-					info.Email = info.Sub
-				}
-				if info.Email == "" && strings.Contains(info.Subject, "@") {
-					info.Email = info.Subject
-				}
-				if info.CompanyName == "" && info.OrgName != "" {
-					info.CompanyName = info.OrgName
-				}
-				if info.CompanyID == "" && info.OrgID != "" {
-					info.CompanyID = info.OrgID
-				}
-				if info.Email != "" || info.CompanyName != "" || info.CompanyID != "" || info.Sub != "" || info.Subject != "" {
-					return &info, nil
-				}
-			}
+		info, _, err := fetchUserInfoEndpoint(ctx, client, fullURL, accessToken)
+		if err == nil && info != nil {
+			return info, nil
 		}
 	}
 	return nil, fmt.Errorf("could not fetch user info from platform endpoints")
+}
+
+// ValidateAPIKey validates an API key against the platform userinfo/whoami endpoints.
+func ValidateAPIKey(ctx context.Context, baseURL, apiKey string) (*UserInfo, error) {
+	apiKey = strings.TrimSpace(apiKey)
+	if apiKey == "" {
+		return nil, fmt.Errorf("API key cannot be empty")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if strings.TrimSpace(baseURL) == "" {
+		baseURL = DefaultPlatformURL
+	}
+
+	endpoints := []string{
+		"/talon/mcp/oauth/userinfo",
+		"/talon/api/whoami",
+	}
+
+	client := &http.Client{Timeout: 10 * time.Second}
+	var lastErr error
+	var authStatus int
+	for _, ep := range endpoints {
+		fullURL := strings.TrimRight(baseURL, "/") + ep
+		info, status, err := fetchUserInfoEndpoint(ctx, client, fullURL, apiKey)
+		if err == nil && info != nil {
+			return info, nil
+		}
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			authStatus = status
+		}
+		if err != nil {
+			lastErr = err
+		}
+	}
+	if authStatus != 0 {
+		return nil, fmt.Errorf("invalid or unauthorized API key (HTTP %d)", authStatus)
+	}
+	if lastErr != nil {
+		return nil, fmt.Errorf("API key validation failed: %w", lastErr)
+	}
+	return nil, fmt.Errorf("API key validation failed")
 }
 
 func parseJWTClaims(tokenStr string) map[string]interface{} {
@@ -265,50 +330,44 @@ func parseJWTClaims(tokenStr string) map[string]interface{} {
 	return nil
 }
 
-func getCredentialsPath() (string, error) {
-	if home, err := os.UserHomeDir(); err == nil {
-		dir := filepath.Join(home, ".lorikeet")
-		if err := os.MkdirAll(dir, 0700); err == nil {
-			return filepath.Join(dir, "credentials.json"), nil
+func applyClaimsToIdentity(claims map[string]interface{}, userEmail, orgName, orgID *string) {
+	if claims == nil {
+		return
+	}
+	if *userEmail == "" {
+		if em, ok := claims["email"].(string); ok && em != "" {
+			*userEmail = em
+		} else if em, ok := claims["user_email"].(string); ok && em != "" {
+			*userEmail = em
+		} else if sub, ok := claims["sub"].(string); ok && strings.Contains(sub, "@") {
+			*userEmail = sub
 		}
 	}
-
-	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
-		dir := filepath.Join(xdg, "lorikeet")
-		if err := os.MkdirAll(dir, 0700); err == nil {
-			return filepath.Join(dir, "credentials.json"), nil
+	if *orgName == "" {
+		if comp, ok := claims["company_name"].(string); ok && comp != "" {
+			*orgName = comp
+		} else if comp, ok := claims["org_name"].(string); ok && comp != "" {
+			*orgName = comp
 		}
 	}
-
-	cwd, err := os.Getwd()
-	if err == nil {
-		dir := filepath.Join(cwd, ".lorikeet")
-		if err := os.MkdirAll(dir, 0700); err == nil {
-			return filepath.Join(dir, "credentials.json"), nil
+	if *orgID == "" {
+		if cid, ok := claims["company_id"].(string); ok && cid != "" {
+			*orgID = cid
+		} else if cid, ok := claims["org_id"].(string); ok && cid != "" {
+			*orgID = cid
 		}
 	}
-
-	tmpDir := filepath.Join(os.TempDir(), ".lorikeet")
-	if err := os.MkdirAll(tmpDir, 0700); err == nil {
-		return filepath.Join(tmpDir, "credentials.json"), nil
-	}
-
-	return "", fmt.Errorf("could not establish writable credentials directory")
 }
 
-// LoadCredentials loads stored credentials from env or ~/.lorikeet/credentials.json
-func LoadCredentials() (*types.AuthCredentials, error) {
-	if apiKey := os.Getenv("LORIKEET_API_KEY"); apiKey != "" {
-		return &types.AuthCredentials{
-			AccessToken: apiKey,
-			UserEmail:   "service-account@ci-runner",
-			OrgName:     "CI/Headless Environment",
-			OrgID:       "org_headless_ci",
-			AuthMethod:  "api_key",
-			ExpiresAt:   time.Now().Add(24 * 365 * time.Hour),
-		}, nil
+func getCredentialsPath() (string, error) {
+	dir, err := getConfigDir()
+	if err != nil {
+		return "", err
 	}
+	return filepath.Join(dir, "credentials.json"), nil
+}
 
+func readStoredCredentials() (*types.AuthCredentials, error) {
 	credPath, err := getCredentialsPath()
 	if err != nil {
 		return nil, err
@@ -316,15 +375,107 @@ func LoadCredentials() (*types.AuthCredentials, error) {
 
 	data, err := os.ReadFile(credPath)
 	if err != nil {
-		return nil, fmt.Errorf("not logged in. Run 'lory login' or set LORIKEET_API_KEY")
+		return nil, err
 	}
 
 	var creds types.AuthCredentials
 	if err := json.Unmarshal(data, &creds); err != nil {
 		return nil, fmt.Errorf("corrupt credentials file: %w", err)
 	}
-
 	return &creds, nil
+}
+
+func credentialsFromToken(token, authMethod string) *types.AuthCredentials {
+	var userEmail, orgName, orgID string
+	if payload, err := DecodeSSOToken(token); err == nil {
+		if payload.Email != "" {
+			userEmail = payload.Email
+		}
+		if payload.CompanyID != "" {
+			orgID = payload.CompanyID
+		}
+	}
+	if claims := parseJWTClaims(token); claims != nil {
+		applyClaimsToIdentity(claims, &userEmail, &orgName, &orgID)
+	}
+
+	if userEmail == "" {
+		userEmail = "token-user@lorikeetsecurity.com"
+	}
+	if orgName == "" {
+		if orgID != "" {
+			orgName = fmt.Sprintf("Lorikeet Org (%s)", orgID)
+		} else {
+			orgName = "Lorikeet Security"
+		}
+	}
+	if orgID == "" {
+		orgID = "org_token_auth"
+	}
+
+	return &types.AuthCredentials{
+		AccessToken: token,
+		UserEmail:   userEmail,
+		OrgName:     orgName,
+		OrgID:       orgID,
+		AuthMethod:  authMethod,
+		ExpiresAt:   time.Now().Add(365 * 24 * time.Hour),
+	}
+}
+
+// LoadEffectiveCredentials loads stored credentials and reports the active auth source
+// ("LORIKEET_TOKEN", "LORY_TOKEN", "LORIKEET_API_KEY", "credentials_file", or "token_file").
+func LoadEffectiveCredentials() (*types.AuthCredentials, string, error) {
+	if tok := strings.TrimSpace(os.Getenv("LORIKEET_TOKEN")); tok != "" {
+		return credentialsFromToken(tok, "env_token"), "LORIKEET_TOKEN", nil
+	}
+	if tok := strings.TrimSpace(os.Getenv("LORY_TOKEN")); tok != "" {
+		return credentialsFromToken(tok, "env_token"), "LORY_TOKEN", nil
+	}
+	if apiKey := strings.TrimSpace(os.Getenv("LORIKEET_API_KEY")); apiKey != "" {
+		return &types.AuthCredentials{
+			AccessToken: apiKey,
+			UserEmail:   "service-account@ci-runner",
+			OrgName:     "CI/Headless Environment",
+			OrgID:       "org_headless_ci",
+			AuthMethod:  "api_key",
+			ExpiresAt:   time.Now().Add(24 * 365 * time.Hour),
+		}, "LORIKEET_API_KEY", nil
+	}
+
+	creds, credErr := readStoredCredentials()
+	if credErr != nil && !os.IsNotExist(credErr) {
+		// Propagate corrupt credentials or config directory resolution errors.
+		return nil, "", credErr
+	}
+
+	var fileToken string
+	if tokPath, err := getTokenFilePath(); err == nil {
+		if data, err := os.ReadFile(tokPath); err == nil {
+			fileToken = strings.TrimSpace(string(data))
+		}
+	}
+
+	if creds != nil {
+		// If the user separately ran `lory token set` with a different token,
+		// prefer the active token file so whoami matches GetToken().
+		if fileToken != "" && fileToken != strings.TrimSpace(creds.AccessToken) {
+			return credentialsFromToken(fileToken, "token_file"), "token_file", nil
+		}
+		return creds, "credentials_file", nil
+	}
+
+	if fileToken != "" {
+		return credentialsFromToken(fileToken, "token_file"), "token_file", nil
+	}
+
+	return nil, "", fmt.Errorf("not logged in. Run 'lory login' or set LORIKEET_TOKEN / LORIKEET_API_KEY")
+}
+
+// LoadCredentials loads stored credentials from env, credentials.json, or token file
+func LoadCredentials() (*types.AuthCredentials, error) {
+	creds, _, err := LoadEffectiveCredentials()
+	return creds, err
 }
 
 // SaveCredentials writes credentials to disk with 0600 permissions
@@ -487,6 +638,18 @@ func LoginSSO(preferredPort int, clientID, authURLBase, tokenURLBase string) (*t
 
 	resultChan := make(chan authCallbackResult, 1)
 	errChan := make(chan error, 1)
+	sendErr := func(err error) {
+		select {
+		case errChan <- err:
+		default:
+		}
+	}
+	sendResult := func(res authCallbackResult) {
+		select {
+		case resultChan <- res:
+		default:
+		}
+	}
 
 	// Try default port 54321, fallback to ephemeral port
 	listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", preferredPort))
@@ -502,16 +665,16 @@ func LoginSSO(preferredPort int, clientID, authURLBase, tokenURLBase string) (*t
 	mux := http.NewServeMux()
 	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
 		incomingState := r.URL.Query().Get("state")
-		if incomingState != "" && incomingState != state {
+		if incomingState == "" || incomingState != state {
 			http.Error(w, "Invalid state parameter (CSRF detected)", http.StatusBadRequest)
-			errChan <- fmt.Errorf("state mismatch")
+			sendErr(fmt.Errorf("state mismatch"))
 			return
 		}
 
 		if errParam := r.URL.Query().Get("error"); errParam != "" {
 			errDesc := r.URL.Query().Get("error_description")
 			http.Error(w, fmt.Sprintf("Authorization error: %s (%s)", errParam, errDesc), http.StatusBadRequest)
-			errChan <- fmt.Errorf("authorization denied: %s", errParam)
+			sendErr(fmt.Errorf("authorization denied: %s", errParam))
 			return
 		}
 
@@ -532,7 +695,7 @@ func LoginSSO(preferredPort int, clientID, authURLBase, tokenURLBase string) (*t
 
 		if rawAuth == "" {
 			http.Error(w, "Missing authorization code or token", http.StatusBadRequest)
-			errChan <- fmt.Errorf("no authorization parameters received")
+			sendErr(fmt.Errorf("no authorization parameters received"))
 			return
 		}
 
@@ -561,19 +724,25 @@ func LoginSSO(preferredPort int, clientID, authURLBase, tokenURLBase string) (*t
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write([]byte(renderCallbackHTML(userDisplay)))
 
-		resultChan <- authCallbackResult{
+		sendResult(authCallbackResult{
 			rawAuth:     rawAuth,
 			tokenResp:   tokenResp,
 			exchangeErr: exchangeErr,
-		}
+		})
 	})
 
 	server := &http.Server{Handler: mux}
 	go func() {
 		if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
-			errChan <- err
+			sendErr(err)
 		}
 	}()
+
+	shutdownServer := func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = server.Shutdown(shutdownCtx)
+	}
 
 	params := url.Values{
 		"response_type":         {"code"},
@@ -599,14 +768,14 @@ func LoginSSO(preferredPort int, clientID, authURLBase, tokenURLBase string) (*t
 	case res := <-resultChan:
 		callbackRes = res
 	case err := <-errChan:
-		_ = server.Shutdown(context.Background())
+		shutdownServer()
 		return nil, fmt.Errorf("SSO authorization failed: %w", err)
 	case <-time.After(120 * time.Second):
-		_ = server.Shutdown(context.Background())
+		shutdownServer()
 		return nil, fmt.Errorf("SSO authorization timed out after 120s")
 	}
 
-	_ = server.Shutdown(context.Background())
+	shutdownServer()
 
 	userEmail := ""
 	orgName := ""
@@ -698,31 +867,7 @@ func LoginSSO(preferredPort int, clientID, authURLBase, tokenURLBase string) (*t
 
 	// 3. If email is still empty, parse claims from access_token if it's a JWT
 	if userEmail == "" || orgName == "" {
-		if claims := parseJWTClaims(accessToken); claims != nil {
-			if userEmail == "" {
-				if em, ok := claims["email"].(string); ok && em != "" {
-					userEmail = em
-				} else if em, ok := claims["user_email"].(string); ok && em != "" {
-					userEmail = em
-				} else if sub, ok := claims["sub"].(string); ok && strings.Contains(sub, "@") {
-					userEmail = sub
-				}
-			}
-			if orgName == "" {
-				if comp, ok := claims["company_name"].(string); ok && comp != "" {
-					orgName = comp
-				} else if comp, ok := claims["org_name"].(string); ok && comp != "" {
-					orgName = comp
-				}
-			}
-			if orgID == "" {
-				if cid, ok := claims["company_id"].(string); ok && cid != "" {
-					orgID = cid
-				} else if cid, ok := claims["org_id"].(string); ok && cid != "" {
-					orgID = cid
-				}
-			}
-		}
+		applyClaimsToIdentity(parseJWTClaims(accessToken), &userEmail, &orgName, &orgID)
 	}
 
 	// Also check token subject claim if it contains email
@@ -758,6 +903,68 @@ func LoginSSO(preferredPort int, clientID, authURLBase, tokenURLBase string) (*t
 		OrgID:        orgID,
 		AuthMethod:   authMethod,
 		ExpiresAt:    time.Now().Add(30 * 24 * time.Hour),
+	}
+
+	if err := SaveCredentials(creds); err != nil {
+		return nil, fmt.Errorf("failed to save credentials: %w", err)
+	}
+	_ = SetToken(creds.AccessToken)
+
+	return creds, nil
+}
+
+// LoginWithAPIKeyWithBaseURL validates an API key against baseURL before saving credentials.
+func LoginWithAPIKeyWithBaseURL(baseURL, apiKey string) (*types.AuthCredentials, error) {
+	apiKey = strings.TrimSpace(apiKey)
+	if apiKey == "" {
+		return nil, fmt.Errorf("API key cannot be empty")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	info, err := ValidateAPIKey(ctx, baseURL, apiKey)
+	if err != nil {
+		return nil, err
+	}
+
+	userEmail := info.Email
+	orgName := info.CompanyName
+	orgID := info.CompanyID
+
+	if payload, err := DecodeSSOToken(apiKey); err == nil {
+		if userEmail == "" && payload.Email != "" {
+			userEmail = payload.Email
+		}
+		if orgID == "" && payload.CompanyID != "" {
+			orgID = payload.CompanyID
+		}
+	}
+	if claims := parseJWTClaims(apiKey); claims != nil {
+		applyClaimsToIdentity(claims, &userEmail, &orgName, &orgID)
+	}
+
+	if userEmail == "" {
+		userEmail = "service-account@lorikeetsecurity.com"
+	}
+	if orgName == "" {
+		if orgID != "" {
+			orgName = fmt.Sprintf("Lorikeet Org (%s)", orgID)
+		} else {
+			orgName = "Lorikeet Enterprise"
+		}
+	}
+	if orgID == "" {
+		orgID = "org_ent_enterprise"
+	}
+
+	creds := &types.AuthCredentials{
+		AccessToken: apiKey,
+		UserEmail:   userEmail,
+		OrgName:     orgName,
+		OrgID:       orgID,
+		AuthMethod:  "api_key",
+		ExpiresAt:   time.Now().Add(365 * 24 * time.Hour),
 	}
 
 	if err := SaveCredentials(creds); err != nil {

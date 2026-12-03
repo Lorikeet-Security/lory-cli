@@ -162,5 +162,150 @@ app.post('/items', auth, (req, res) => {
 }
 
 func TestAnalyzer_KnownBugs(t *testing.T) {
-	t.Skip("Known bug: ignoredDirs skips any repo subdir named 'go/' or 'mod/', expressRouteRegex matches FastAPI @app.<method>() in .py files (emitting duplicate Express.js + FastAPI routes), IsTestFile uses forward slashes only, hardcodedSecret skips paths containing 'test', and # comments are not ignored")
+	// 1. Issue #48: services/go/ and mod/ are analyzed in normal repos, while ~/go/ is skipped in homeDir.
+	repoDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(repoDir, "services", "go"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repoDir, "mod"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	goApp := `package main
+func register(r Router) {
+	r.GET("/services/health", handler)
+	const api_key = "service_go_secret_token_123456"
+}
+`
+	modHelper := `package mod
+func query(r Router) {
+	r.POST("/mod/items", handler)
+}
+`
+	if err := os.WriteFile(filepath.Join(repoDir, "services", "go", "app.go"), []byte(goApp), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "mod", "helper.go"), []byte(modHelper), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	repoRes, err := analyzer.AnalyzeRepository(repoDir)
+	if err != nil {
+		t.Fatalf("AnalyzeRepository failed: %v", err)
+	}
+	if repoRes.TotalFiles != 2 {
+		t.Errorf("expected 2 files (services/go/app.go and mod/helper.go) to be analyzed, got %d", repoRes.TotalFiles)
+	}
+	if len(repoRes.Routes) != 2 {
+		t.Errorf("expected 2 Gin routes from services/go and mod, got %d: %+v", len(repoRes.Routes), repoRes.Routes)
+	}
+	if len(repoRes.WhiteBoxPoCs) != 1 {
+		t.Errorf("expected 1 finding in services/go/app.go, got %d", len(repoRes.WhiteBoxPoCs))
+	}
+
+	// Home directory walk must skip ~/go (including ~/go/pkg/mod)
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	if err := os.MkdirAll(filepath.Join(homeDir, "go", "pkg", "mod", "dep"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(homeDir, "go", "pkg", "mod", "dep", "leak.go"), []byte(`const api_key = "gopath_mod_secret_1234567890"`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(homeDir, "app.go"), []byte(`package main`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	homeRes, err := analyzer.AnalyzeRepository(homeDir)
+	if err != nil {
+		t.Fatalf("AnalyzeRepository(homeDir) failed: %v", err)
+	}
+	if homeRes.TotalFiles != 1 {
+		t.Errorf("expected only 1 file analyzed when walking HOME (skipping ~/go), got %d", homeRes.TotalFiles)
+	}
+	if len(homeRes.WhiteBoxPoCs) != 0 {
+		t.Errorf("expected 0 findings from skipped ~/go directory, got %+v", homeRes.WhiteBoxPoCs)
+	}
+
+	// 2. Issue #57: Route extraction gated by language (no Express.js false positives on Python).
+	langDir := t.TempDir()
+	pyCode := `
+@app.get('/py/items')
+def list_items():
+    pass
+
+@app.route('/py/login', methods=['POST'])
+def login():
+    pass
+`
+	if err := os.WriteFile(filepath.Join(langDir, "server.py"), []byte(pyCode), 0644); err != nil {
+		t.Fatal(err)
+	}
+	pyOnlyRes, err := analyzer.AnalyzeRepository(langDir)
+	if err != nil {
+		t.Fatalf("AnalyzeRepository(langDir) failed: %v", err)
+	}
+	if len(pyOnlyRes.Routes) != 2 {
+		t.Fatalf("expected exactly 2 Python routes (FastAPI + Flask), got %d: %+v", len(pyOnlyRes.Routes), pyOnlyRes.Routes)
+	}
+	for _, r := range pyOnlyRes.Routes {
+		if r.Framework != "FastAPI" && r.Framework != "Flask" {
+			t.Errorf("expected only FastAPI/Flask routes for .py file, got %q (%+v)", r.Framework, r)
+		}
+	}
+
+	// 3. Issue #66a: IsTestFile normalizes Windows backslashes and relative test dirs.
+	testPaths := []string{
+		`src\foo_test.go`,
+		`tests\auth.js`,
+		`src\tests\auth.js`,
+		`C:\repo\__tests__\panel.tsx`,
+		`fixtures\seed.ts`,
+		`src\handler.spec.mjs`,
+	}
+	for _, p := range testPaths {
+		if !analyzer.IsTestFile(p) {
+			t.Errorf("expected IsTestFile(%q) = true", p)
+		}
+	}
+	nonTestPaths := []string{
+		`attestation\auth.js`,
+		`latest/config.py`,
+		`contest/app.go`,
+	}
+	for _, p := range nonTestPaths {
+		if analyzer.IsTestFile(p) {
+			t.Errorf("expected IsTestFile(%q) = false", p)
+		}
+	}
+
+	// 4. Issue #66b & #66c: # comments are ignored, and paths containing "test" (attestation/, latest/, contest/) are scanned for secrets.
+	sinksDir := t.TempDir()
+	for _, sub := range []string{"attestation", "latest", "contest"} {
+		if err := os.MkdirAll(filepath.Join(sinksDir, sub), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(sinksDir, "attestation", "auth.js"), []byte(`const api_key = "attestation_secret_key_123456";`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sinksDir, "latest", "config.py"), []byte("# api_key = \"commented_out_secret_123456\"\napi_key = \"latest_real_secret_key_123456\"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sinksDir, "contest", "app.go"), []byte(`const password = "contest_real_password_123456"`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sinksDir, "comments.sh"), []byte("# os.system(req.query.cmd)\n# password = \"shell_comment_secret_123456\"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	sinksRes, err := analyzer.AnalyzeRepository(sinksDir)
+	if err != nil {
+		t.Fatalf("AnalyzeRepository(sinksDir) failed: %v", err)
+	}
+	if len(sinksRes.WhiteBoxPoCs) != 3 {
+		t.Fatalf("expected 3 secret findings (attestation, latest, contest) and 0 from # comments, got %d: %+v", len(sinksRes.WhiteBoxPoCs), sinksRes.WhiteBoxPoCs)
+	}
+	localFindings := analyzer.AnalyzeCodeLocally("# api_key = \"commented_secret_1234567890\"\n# os.system(req.args)\n", "script.py")
+	if len(localFindings) != 0 {
+		t.Errorf("expected AnalyzeCodeLocally to ignore # comments, got %d: %+v", len(localFindings), localFindings)
+	}
 }

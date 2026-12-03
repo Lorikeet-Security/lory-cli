@@ -39,7 +39,7 @@ go install github.com/Lorikeet-Security/lory-cli@latest
 #### Verification
 ```bash
 lory version
-# Output: lory version 1.2.4 (Lorikeet Security AI Reviewer)
+# Output: lory version 1.2.5 (Lorikeet Security AI Reviewer)
 ```
 
 ---
@@ -92,7 +92,8 @@ USAGE:
 COMMANDS:
   login                    Authenticate interactively via Talon SSO or with API key
   logout                   Clear active session credentials
-  whoami                   Inspect current Talon session and organization context
+  whoami, status           Inspect current Talon session and active token source
+  auth [login|logout|...]  Manage Lorikeet authentication state
   review [path...]         Run Lory AI code review on files or directories
   scan <path|url>          Review code or run PTaaS web security scan against URL
   fix [path...]            Review code and automatically apply suggested fixes
@@ -100,23 +101,28 @@ COMMANDS:
   chat                     Start interactive security REPL session
   retest <finding-id>      1-click replay test to verify if a patch resolved a finding
   findings                 Stream active, verified vulnerabilities and triage state
-  export                   Generate SARIF 2.1.0 or SOC 2 / ISO 27001 evidence packs
+  export                   Generate SARIF 2.1.0, JSON, PDF, badge, or SOC 2 packs
   badge [target]           Generate 'Secured by Lorikeet Security' badge for footers
   token [set|clear|show]   Manage Lorikeet/Lory access token for higher rate limits
   mcp serve                Launch Model Context Protocol stdio server for Claude Code & Cursor
-  request-review <id>      Escalate finding to Lorikeet's human assessment team
+  request-review <id>      Instructions for escalating finding to Lorikeet human team
   version                  Show CLI version information
+  help                     Show this help screen
 
 FLAGS:
-  --api-key <key>          Lorikeet API Key for headless/automated authentication
-  --port <port>            Local callback port for Talon SSO flow (default: 54321)
-  --fix                    Automatically apply suggested fixes to source files
-  --stream                 Stream findings in real-time as they arrive (default: true)
-  --min-severity <level>   Minimum severity to report (low, medium, high, critical; default: low)
-  --max-lines <lines>      Maximum source file lines to analyze per file (default: 1500)
-  --cached, --staged       Review staged git index changes when running lory diff
-  --base-url <url>         Lorikeet Security platform base URL (default: https://lorikeetsecurity.com)
-  --token <token>          Lory access token (or set LORIKEET_TOKEN env var)
-  --format <format>        Output format: table, json (review/diff/scan); sarif, json, soc2, pdf, badge (export)
-  --help, -h               Show this help screen
+  --api-key <key>        Lorikeet API Key for headless/automated authentication
+  --port <port>          Local callback port for Talon SSO flow (default: 54321)
+  --fix                  Automatically apply suggested fixes to source files
+  --stream               Stream findings in real-time as they arrive (default: true)
+  --min-severity <level> Minimum severity to report (info, low, medium, high, critical; default: low)
+  --fail-on <level>      Exit non-zero on findings >= level (none, info, low, medium, high, critical)
+  --max-lines <lines>    Maximum source file lines to analyze per file (default: 1500)
+  --insecure             Skip TLS certificate verification on web scan / retest
+  --cached, --staged     Review staged git index changes when running lory diff
+  --base-url <url>       Lorikeet Security platform base URL (default: https://lorikeetsecurity.com)
+  --token <token>        Lory access token (or set LORIKEET_TOKEN env var)
+  --format <format>      Output format: table, text, json, mcp (review/diff/scan/findings);
+                         sarif, json, soc2, pdf, badge (export); all, html, markdown, svg (badge)
+  --output-mcp           Alias for --format mcp
+  --help, -h             Show help for the command
 ```

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"strings"
@@ -20,13 +21,31 @@ func RunExport(args []string) error {
 	soc2Flag := fs.Bool("soc2", false, "Include SOC 2 Type II / ISO 27001 compliance evidence attestation")
 	outFlag := fs.String("out", "", "File path to save output (defaults to stdout)")
 	repoFlag := fs.String("repo", ".", "Repository path")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlagsReordered(fs, args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
 		return err
+	}
+
+	format := strings.ToLower(strings.TrimSpace(*formatFlag))
+	switch format {
+	case "sarif", "json", "soc2", "pdf", "badge":
+	default:
+		return fmt.Errorf("unsupported export format %q (choose sarif, json, soc2, pdf, or badge)", *formatFlag)
+	}
+
+	if *soc2Flag {
+		format = "soc2"
+	}
+
+	if format == "pdf" && strings.TrimSpace(*outFlag) == "" {
+		return fmt.Errorf("pdf export writes binary output and requires --out <path>")
 	}
 
 	creds, _ := auth.LoadCredentials()
 	orgName := "Lorikeet Organization"
-	if creds != nil {
+	if creds != nil && creds.OrgName != "" {
 		orgName = creds.OrgName
 	}
 
@@ -34,15 +53,18 @@ func RunExport(args []string) error {
 	if err != nil {
 		return err
 	}
+	if findings == nil {
+		findings = []types.VulnerabilityFinding{}
+	}
 
 	var outputBytes []byte
 
-	if strings.Contains(*formatFlag, "pdf") {
+	switch format {
+	case "pdf":
 		outputBytes = export.GeneratePDFEvidence(findings, orgName)
-	} else if *soc2Flag || strings.Contains(*formatFlag, "soc2") {
-		content := export.GenerateSOC2Evidence(findings, orgName)
-		outputBytes = []byte(content)
-	} else if strings.Contains(*formatFlag, "badge") {
+	case "soc2":
+		outputBytes = []byte(export.GenerateSOC2Evidence(findings, orgName))
+	case "badge":
 		badgeOpts := badge.DefaultOptions()
 		badgeOpts.OrgName = orgName
 		badgeOpts.Target = *repoFlag
@@ -54,15 +76,16 @@ func RunExport(args []string) error {
 			badgeOpts.Score = 90
 		}
 		outputBytes = []byte(badge.GenerateSVG(badgeOpts))
-	} else if strings.Contains(*formatFlag, "json") {
-		outputBytes, _ = json.MarshalIndent(findings, "", "  ")
-	} else {
-		// Default to SARIF 2.1.0
-		sarifBytes, err := export.GenerateSARIF(findings)
+	case "json":
+		outputBytes, err = json.MarshalIndent(findings, "", "  ")
 		if err != nil {
 			return err
 		}
-		outputBytes = sarifBytes
+	case "sarif":
+		outputBytes, err = export.GenerateSARIF(findings)
+		if err != nil {
+			return err
+		}
 	}
 
 	if *outFlag != "" {

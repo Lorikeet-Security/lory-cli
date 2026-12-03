@@ -18,7 +18,7 @@ Protocol specifications:
 - **Protocol Version**: `2024-11-05`
 - **Transport**: `stdio`
 - **Server Name**: `lorikeet-lory-mcp`
-- **Server Version**: `1.2.4`
+- **Server Version**: `1.2.5`
 
 ---
 
@@ -29,7 +29,8 @@ The server registers three primary security tools:
 ### 1. `lory_review_file`
 Reviews a source code file for security vulnerabilities using Lorikeet Security's Lory AI analyst.
 - **Input Parameters**:
-  - `file_path` (string, required): Absolute or workspace-relative path to the file to review.
+  - `file_path` (string, required): Workspace-relative or absolute path to the file to review.
+- **Workspace Confinement**: By default, `lory_review_file` confines `file_path` to the workspace root (the working directory where `lory mcp serve` is launched) and rejects paths or symlink targets that escape it. Set `LORY_MCP_ALLOW_OUTSIDE_WORKSPACE=1` (or `true`) to opt out of workspace confinement.
 - **Returns**: A structured list of security findings, CWE mappings, exact line numbers, code snippets, and synthesized remediation patches.
 
 ### 2. `lory_scan_target`
@@ -112,7 +113,7 @@ echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":
 
 Expected response:
 ```json
-{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"tools":{"listChanged":false}},"protocolVersion":"2024-11-05","serverInfo":{"name":"lorikeet-lory-mcp","version":"1.2.4"}}}
+{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"tools":{"listChanged":false}},"protocolVersion":"2024-11-05","serverInfo":{"name":"lorikeet-lory-mcp","version":"1.2.5"}}}
 ```
 
 List tools:

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Lorikeet-Security/lory-cli/pkg/types"
 )
@@ -134,7 +135,7 @@ func wrapText(text string, maxCols int) []string {
 
 	for _, line := range rawLines {
 		line = strings.ReplaceAll(line, "\t", "    ")
-		if len(line) <= maxCols {
+		if utf8.RuneCountInString(line) <= maxCols {
 			result = append(result, line)
 			continue
 		}
@@ -146,28 +147,34 @@ func wrapText(text string, maxCols int) []string {
 		}
 
 		var curLine strings.Builder
+		curRunes := 0
 		for _, word := range words {
-			for len(word) > maxCols {
-				if curLine.Len() > 0 {
+			wordRunes := []rune(word)
+			for len(wordRunes) > maxCols {
+				if curRunes > 0 {
 					result = append(result, curLine.String())
 					curLine.Reset()
+					curRunes = 0
 				}
-				result = append(result, word[:maxCols])
-				word = word[maxCols:]
+				result = append(result, string(wordRunes[:maxCols]))
+				wordRunes = wordRunes[maxCols:]
 			}
 
-			if curLine.Len() == 0 {
-				curLine.WriteString(word)
-			} else if curLine.Len()+1+len(word) <= maxCols {
+			if curRunes == 0 {
+				curLine.WriteString(string(wordRunes))
+				curRunes = len(wordRunes)
+			} else if curRunes+1+len(wordRunes) <= maxCols {
 				curLine.WriteByte(' ')
-				curLine.WriteString(word)
+				curLine.WriteString(string(wordRunes))
+				curRunes += 1 + len(wordRunes)
 			} else {
 				result = append(result, curLine.String())
 				curLine.Reset()
-				curLine.WriteString(word)
+				curLine.WriteString(string(wordRunes))
+				curRunes = len(wordRunes)
 			}
 		}
-		if curLine.Len() > 0 {
+		if curRunes > 0 {
 			result = append(result, curLine.String())
 		}
 	}

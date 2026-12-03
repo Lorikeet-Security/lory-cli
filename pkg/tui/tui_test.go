@@ -66,6 +66,9 @@ func TestPLGUpsellAnonymousPointsAtRealLoginAndFreeSignup(t *testing.T) {
 }
 
 func TestVisibleWidthIgnoresANSI(t *testing.T) {
+	if got := visibleWidth("\033[1mabc\033[0m"); got != 3 {
+		t.Fatalf("visibleWidth = %d, want 3", got)
+	}
 	if got := visibleWidth(ColorBold + "abc" + ColorReset); got != 3 {
 		t.Fatalf("visibleWidth = %d, want 3", got)
 	}

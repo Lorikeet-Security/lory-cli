@@ -33,7 +33,7 @@ lory badge acme.com --style=pill --theme=dark --format=svg --out=lorikeet-badge.
 | **`pill`** (Default) | `240 × 44` px | Modern SaaS footers, pricing pages, and checkout flows |
 | **`shield`** | `296 × 28` px | GitHub README headers and documentation sidebars |
 | **`seal`** | `360 × 72` px | Enterprise security & compliance pages, SOC 2 trust portals |
-| **`minimal`** | `180 × 36` px | Compact footers and mobile web applications |
+| **`minimal`** | `170 × 32` px | Compact footers and mobile web applications |
 
 ### Themes (`--theme`)
 - **`dark`**: Deep Navy background (`#0A1628` to `#142B49`), crimson accent (`#BA5663`), and emerald verification glow.

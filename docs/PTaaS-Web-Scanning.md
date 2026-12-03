@@ -14,9 +14,22 @@ lory scan https://example.com
 
 # Output structured JSON for automation
 lory scan https://api.example.com --format=json
+
+# Skip TLS verification for self-signed staging certificates and fail on high+ findings
+lory scan https://staging.local --insecure --fail-on=high
 ```
 
 When an endpoint URL (beginning with `http://` or `https://`, loopback address, or valid hostname/domain) is supplied to `lory scan`, it automatically activates the PTaaS Web Security Scanner instead of local file review (local file and directory paths always take precedence).
+
+### Flags & Options
+| Flag | Description | Default |
+| :--- | :--- | :--- |
+| `--format` | Output format: `table`, `text`, `json`, or `mcp` | `table` |
+| `--output-mcp` | Alias for `--format=mcp` | `false` |
+| `--insecure` | Skip TLS certificate verification on web scan requests | `false` |
+| `--fail-on` | Exit `1` if findings meet or exceed severity (`none`, `info`, `low`, `medium`, `high`, `critical`). Maps `fail` checks to `high` and `warn` checks to `medium`. | `""` |
+| `--base-url` | Lorikeet Security platform base URL | `https://lorikeetsecurity.com` |
+| `--token` | Lory access token override (or `LORIKEET_TOKEN`) | Stored session |
 
 ---
 
@@ -29,46 +42,60 @@ Content-Type: application/json
 Authorization: Bearer <Talon_Access_Token>
 
 {
-  "target": "https://example.com"
+  "url": "https://example.com"
 }
 ```
 
-### Response Payload Structure
+### Response Payload Structure (`types.WebScanResult`)
 ```json
 {
-  "target": "https://example.com",
   "score": 88,
-  "status": "PASSED",
-  "scan_id": "scan_8f29d41b",
-  "summary": "Application demonstrates strong transport and cookie security posture.",
-  "checks": [
+  "target": "https://example.com",
+  "scanned_at": "2026-12-03T18:00:00Z",
+  "scans_remaining": 19,
+  "categories": [
     {
-      "name": "Strict-Transport-Security (HSTS)",
-      "passed": true,
-      "severity": "high",
-      "description": "max-age=31536000; includeSubDomains; preload configured correctly."
+      "name": "HTTP Security Headers",
+      "icon": "shield",
+      "checks": [
+        {
+          "name": "Strict-Transport-Security (HSTS)",
+          "status": "pass",
+          "detail": "max-age=31536000; includeSubDomains; preload configured correctly."
+        },
+        {
+          "name": "Content-Security-Policy (CSP)",
+          "status": "pass",
+          "detail": "Restricts script-src, object-src, and default-src."
+        }
+      ]
     },
     {
-      "name": "Content-Security-Policy (CSP)",
-      "passed": true,
-      "severity": "high",
-      "description": "Restricts script-src, object-src, and default-src."
+      "name": "Cookie & Session Security",
+      "icon": "lock",
+      "checks": [
+        {
+          "name": "Cookie Security Flags",
+          "status": "pass",
+          "detail": "All session cookies enforce Secure, HttpOnly, and SameSite=Lax."
+        }
+      ]
     },
     {
-      "name": "Cookie Security Flags",
-      "passed": true,
-      "severity": "medium",
-      "description": "All session cookies enforce Secure, HttpOnly, and SameSite=Lax."
-    },
-    {
-      "name": "Server Version Disclosure",
-      "passed": false,
-      "severity": "low",
-      "description": "Server header exposes nginx/1.24.0. Recommend removing banner."
+      "name": "Information Leakage",
+      "icon": "eye",
+      "checks": [
+        {
+          "name": "Server Version Disclosure",
+          "status": "warn",
+          "detail": "Server header exposes nginx/1.24.0. Recommend removing banner."
+        }
+      ]
     }
   ]
 }
 ```
+Each check `status` is one of `"pass"`, `"warn"`, `"fail"`, or `"info"`.
 
 ---
 

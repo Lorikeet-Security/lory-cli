@@ -120,3 +120,56 @@ func TestTUI_RenderCardsAndWebScanResult(t *testing.T) {
 		}
 	}
 }
+
+func TestTUI_NonInteractiveNoColorAndNoSleep(t *testing.T) {
+	// In test pipes, stdout is non-TTY so colors and spinner frames must be disabled.
+	t.Setenv("NO_COLOR", "1")
+	tui.RefreshColors()
+	defer tui.RefreshColors()
+
+	if tui.IsColorEnabled() {
+		t.Fatalf("expected IsColorEnabled() == false when NO_COLOR=1")
+	}
+	if tui.Color("\033[31m") != "" {
+		t.Errorf("expected Color() to return empty string when colors disabled")
+	}
+	if got := tui.Style("\033[31m", "hello"); got != "hello" {
+		t.Errorf("expected Style() to return plain text, got %q", got)
+	}
+	if got := tui.StripANSI("\033[31mred\033[0m"); got != "red" {
+		t.Errorf("expected StripANSI to strip escapes, got %q", got)
+	}
+
+	t.Setenv("CI", "true")
+	if tui.IsInteractive() {
+		t.Fatalf("expected IsInteractive() == false when CI=true")
+	}
+
+	t.Setenv("CI", "")
+	t.Setenv("TERM", "dumb")
+	if tui.IsInteractive() {
+		t.Fatalf("expected IsInteractive() == false when TERM=dumb")
+	}
+
+	// Spin must not sleep for the passed duration or emit \r / ANSI codes in non-TTY output.
+	start := time.Now()
+	out := captureStdout(t, func() {
+		tui.PrintBanner()
+		tui.Spin("Checking...", 5*time.Second)
+		tui.SpinWhile("Running task", func() {})
+		tui.RenderPLGUpsell(1, false, "target")
+	})
+	elapsed := time.Since(start)
+	if elapsed > 200*time.Millisecond {
+		t.Fatalf("expected Spin/SpinWhile not to artificially sleep, took %v", elapsed)
+	}
+	if strings.Contains(out, "\x1b[") {
+		t.Errorf("expected no ANSI escape sequences in non-interactive output, got %q", out)
+	}
+	if strings.Contains(out, "\r") {
+		t.Errorf("expected no carriage return spinner frames in non-interactive output, got %q", out)
+	}
+	if !strings.Contains(out, "Checking...") || !strings.Contains(out, "Running task") {
+		t.Errorf("expected Spin and SpinWhile messages in output, got %q", out)
+	}
+}

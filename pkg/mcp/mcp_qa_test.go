@@ -97,6 +97,9 @@ func TestMCP_ToolsCallEdgeCasesAndExplainCWEs(t *testing.T) {
 
 	// File with lory-ignore-file returns early locally without hitting remote API
 	dir := t.TempDir()
+	mcp.SetWorkspaceRoot(dir)
+	defer mcp.SetWorkspaceRoot("")
+
 	fp := filepath.Join(dir, "ignored.js")
 	_ = os.WriteFile(fp, []byte("// lory-ignore-file\nconst x = 1;\n"), 0644)
 	paramsIgnored, _ := json.Marshal(map[string]interface{}{
@@ -105,6 +108,15 @@ func TestMCP_ToolsCallEdgeCasesAndExplainCWEs(t *testing.T) {
 	})
 	if resp, err := executeMCPRequest(&mcp.JSONRPCRequest{JSONRPC: "2.0", ID: 12, Method: "tools/call", Params: paramsIgnored}); err != nil || resp.Error != nil {
 		t.Fatalf("lory_review_file on ignored file failed: resp=%+v err=%v", resp, err)
+	}
+
+	// Nonexistent file inside workspace still errors cleanly
+	missingInWorkspace, _ := json.Marshal(map[string]interface{}{
+		"name":      "lory_review_file",
+		"arguments": map[string]interface{}{"file_path": "does-not-exist.js"},
+	})
+	if resp, err := executeMCPRequest(&mcp.JSONRPCRequest{JSONRPC: "2.0", ID: 14, Method: "tools/call", Params: missingInWorkspace}); err != nil || resp.Error == nil {
+		t.Fatalf("expected error for nonexistent file inside workspace")
 	}
 
 	// Unsupported extension triggers local ReviewFile error without network call
@@ -184,5 +196,111 @@ func TestServeMCP_StdioLoop(t *testing.T) {
 }
 
 func TestMCP_KnownBugs(t *testing.T) {
-	t.Skip("Known bug: ServeMCP bufio.Scanner rejects >64KB JSON-RPC lines, and unknown notifications without id emit an error response violating JSON-RPC 2.0")
+	// 1. ServeMCP handles >64KB JSON-RPC lines and suppresses responses for notifications (Issue #54)
+	oldStdin := os.Stdin
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdin = r
+	defer func() {
+		os.Stdin = oldStdin
+		_ = r.Close()
+	}()
+
+	var out bytes.Buffer
+	mcp.SetOutput(&out)
+	defer mcp.SetOutput(os.Stdout)
+
+	largeTitle := strings.Repeat("A", 128*1024)
+	largeReq, _ := json.Marshal(map[string]interface{}{
+		"jsonrpc": "2.0",
+		"id":      101,
+		"method":  "tools/call",
+		"params": map[string]interface{}{
+			"name": "lory_explain_finding",
+			"arguments": map[string]interface{}{
+				"cwe":   "CWE-89",
+				"title": largeTitle,
+			},
+		},
+	})
+	unknownNotif := `{"jsonrpc":"2.0","method":"notifications/unknown"}`
+	nullIDNotif := `{"jsonrpc":"2.0","id":null,"method":"nonexistent/method"}`
+
+	go func() {
+		_, _ = w.Write(append(largeReq, '\n'))
+		_, _ = w.WriteString(unknownNotif + "\n")
+		_, _ = w.WriteString(nullIDNotif + "\n")
+		_ = w.Close()
+	}()
+
+	if err := mcp.ServeMCP(); err != nil {
+		t.Fatalf("ServeMCP failed on >64KB line: %v", err)
+	}
+
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("expected exactly 1 response (notifications must not emit responses), got %d:\n%s", len(lines), out.String())
+	}
+	if !strings.Contains(lines[0], "parameterized queries") {
+		t.Errorf("unexpected response for >64KB request: %s", lines[0])
+	}
+
+	// 2. lory_review_file workspace path confinement (Issue #59)
+	ws := t.TempDir()
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "secret.js")
+	_ = os.WriteFile(outsideFile, []byte("// lory-ignore-file\nconst secret = 'x';\n"), 0644)
+
+	insideFile := filepath.Join(ws, "app.js")
+	_ = os.WriteFile(insideFile, []byte("// lory-ignore-file\nconst ok = 1;\n"), 0644)
+
+	symlinkEscape := filepath.Join(ws, "escape.js")
+	if err := os.Symlink(outsideFile, symlinkEscape); err != nil {
+		t.Fatalf("failed to create symlink: %v", err)
+	}
+
+	mcp.SetWorkspaceRoot(ws)
+	defer mcp.SetWorkspaceRoot("")
+
+	// Allowed: relative path inside workspace
+	relParams, _ := json.Marshal(map[string]interface{}{
+		"name":      "lory_review_file",
+		"arguments": map[string]interface{}{"file_path": "app.js"},
+	})
+	if resp, err := executeMCPRequest(&mcp.JSONRPCRequest{JSONRPC: "2.0", ID: 201, Method: "tools/call", Params: relParams}); err != nil || resp.Error != nil {
+		t.Fatalf("expected relative in-workspace file to succeed: resp=%+v err=%v", resp, err)
+	}
+
+	// Rejected: .. traversal, absolute outside path, symlink escape
+	rejectedPaths := []string{
+		"../secret.js",
+		"../../etc/passwd",
+		outsideFile,
+		symlinkEscape,
+	}
+	for _, p := range rejectedPaths {
+		params, _ := json.Marshal(map[string]interface{}{
+			"name":      "lory_review_file",
+			"arguments": map[string]interface{}{"file_path": p},
+		})
+		resp, err := executeMCPRequest(&mcp.JSONRPCRequest{JSONRPC: "2.0", ID: 202, Method: "tools/call", Params: params})
+		if err != nil {
+			t.Fatalf("executeMCPRequest failed for %q: %v", p, err)
+		}
+		if resp.Error == nil {
+			t.Fatalf("expected path confinement error for %q, got success", p)
+		}
+	}
+
+	// Allowed when LORY_MCP_ALLOW_OUTSIDE_WORKSPACE=1
+	t.Setenv("LORY_MCP_ALLOW_OUTSIDE_WORKSPACE", "1")
+	optInParams, _ := json.Marshal(map[string]interface{}{
+		"name":      "lory_review_file",
+		"arguments": map[string]interface{}{"file_path": outsideFile},
+	})
+	if resp, err := executeMCPRequest(&mcp.JSONRPCRequest{JSONRPC: "2.0", ID: 203, Method: "tools/call", Params: optInParams}); err != nil || resp.Error != nil {
+		t.Fatalf("expected outside file to succeed with opt-in env var: resp=%+v err=%v", resp, err)
+	}
 }

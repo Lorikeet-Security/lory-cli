@@ -2,12 +2,14 @@ package mcp
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -33,17 +35,28 @@ type JSONRPCResponse struct {
 }
 
 func ServeMCP() error {
+	workspaceRootLock.RLock()
+	hasConfiguredRoot := workspaceRoot != ""
+	workspaceRootLock.RUnlock()
+	if !hasConfiguredRoot {
+		if wd, err := os.Getwd(); err == nil {
+			SetWorkspaceRoot(wd)
+			defer SetWorkspaceRoot("")
+		}
+	}
+
 	scannerInput := bufio.NewScanner(os.Stdin)
+	scannerInput.Buffer(make([]byte, 0, 64*1024), 10<<20)
 
 	for scannerInput.Scan() {
 		line := scannerInput.Bytes()
-		if len(line) == 0 {
+		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
 
 		var req JSONRPCRequest
 		if err := json.Unmarshal(line, &req); err != nil {
-			sendError(req.ID, -32700, "Parse error")
+			sendError(nil, -32700, "Parse error")
 			continue
 		}
 
@@ -56,13 +69,38 @@ func ServeMCP() error {
 var (
 	outWriterLock sync.Mutex
 	outWriter     io.Writer = os.Stdout
+
+	workspaceRootLock sync.RWMutex
+	workspaceRoot     string
 )
+
+// SetWorkspaceRoot configures the workspace directory to which file-reading MCP tools are confined.
+// Passing an empty string resets confinement to the current working directory.
+func SetWorkspaceRoot(root string) {
+	workspaceRootLock.Lock()
+	defer workspaceRootLock.Unlock()
+	workspaceRoot = root
+}
 
 // SetOutput sets the output destination for MCP responses (useful for testing).
 func SetOutput(w io.Writer) {
 	outWriterLock.Lock()
 	defer outWriterLock.Unlock()
 	outWriter = w
+}
+
+func replyResult(id interface{}, result interface{}) {
+	if id == nil {
+		return
+	}
+	sendResponse(id, result)
+}
+
+func replyError(id interface{}, code int, message string) {
+	if id == nil {
+		return
+	}
+	sendError(id, code, message)
 }
 
 func sendResponse(id interface{}, result interface{}) {
@@ -97,10 +135,97 @@ func HandleRequest(req *JSONRPCRequest) {
 	handleRequest(req)
 }
 
+func allowOutsideWorkspace() bool {
+	v := strings.TrimSpace(os.Getenv("LORY_MCP_ALLOW_OUTSIDE_WORKSPACE"))
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+func isWithinBase(base, target string) bool {
+	rel, err := filepath.Rel(base, target)
+	if err != nil {
+		return false
+	}
+	if rel == "." {
+		return true
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return false
+	}
+	return true
+}
+
+func resolveWorkspacePath(filePath string) (string, error) {
+	if allowOutsideWorkspace() {
+		return filePath, nil
+	}
+
+	workspaceRootLock.RLock()
+	configured := workspaceRoot
+	workspaceRootLock.RUnlock()
+
+	baseRaw := configured
+	if baseRaw == "" {
+		var err error
+		baseRaw, err = os.Getwd()
+		if err != nil {
+			return "", fmt.Errorf("failed to determine workspace root: %w", err)
+		}
+	}
+	absBase, err := filepath.Abs(baseRaw)
+	if err != nil {
+		return "", fmt.Errorf("invalid workspace root: %w", err)
+	}
+	realBase := absBase
+	if resolved, err := filepath.EvalSymlinks(absBase); err == nil {
+		realBase = resolved
+	}
+
+	var candidate string
+	if filepath.IsAbs(filePath) {
+		candidate = filepath.Clean(filePath)
+	} else {
+		candidate = filepath.Join(absBase, filePath)
+	}
+
+	if !isWithinBase(absBase, candidate) && !isWithinBase(realBase, candidate) {
+		return "", fmt.Errorf("invalid file_path: path must reside within workspace root")
+	}
+
+	realTarget, err := filepath.EvalSymlinks(candidate)
+	if err == nil {
+		if !isWithinBase(realBase, realTarget) {
+			return "", fmt.Errorf("invalid file_path: symlink target escapes workspace root")
+		}
+		return realTarget, nil
+	}
+	if !os.IsNotExist(err) {
+		return "", fmt.Errorf("invalid file_path: %w", err)
+	}
+
+	parent := filepath.Dir(candidate)
+	for {
+		if realParent, pErr := filepath.EvalSymlinks(parent); pErr == nil {
+			if !isWithinBase(realBase, realParent) {
+				return "", fmt.Errorf("invalid file_path: path escapes workspace root")
+			}
+			break
+		} else if !os.IsNotExist(pErr) {
+			return "", fmt.Errorf("invalid file_path: %w", pErr)
+		}
+		next := filepath.Dir(parent)
+		if next == parent {
+			break
+		}
+		parent = next
+	}
+
+	return candidate, nil
+}
+
 func handleRequest(req *JSONRPCRequest) {
 	switch req.Method {
 	case "initialize":
-		sendResponse(req.ID, map[string]interface{}{
+		replyResult(req.ID, map[string]interface{}{
 			"protocolVersion": "2024-11-05",
 			"serverInfo": map[string]string{
 				"name":    "lorikeet-lory-mcp",
@@ -117,7 +242,7 @@ func handleRequest(req *JSONRPCRequest) {
 		// No response required for notifications
 
 	case "tools/list":
-		sendResponse(req.ID, map[string]interface{}{
+		replyResult(req.ID, map[string]interface{}{
 			"tools": []map[string]interface{}{
 				{
 					"name":        "lory_review_file",
@@ -161,7 +286,7 @@ func handleRequest(req *JSONRPCRequest) {
 			Arguments map[string]interface{} `json:"arguments"`
 		}
 		if err := json.Unmarshal(req.Params, &callParams); err != nil {
-			sendError(req.ID, -32602, "Invalid params")
+			replyError(req.ID, -32602, "Invalid params")
 			return
 		}
 
@@ -172,18 +297,24 @@ func handleRequest(req *JSONRPCRequest) {
 		case "lory_review_file":
 			filePath, _ := callParams.Arguments["file_path"].(string)
 			if filePath == "" {
-				sendError(req.ID, -32602, "file_path is required")
+				replyError(req.ID, -32602, "file_path is required")
 				return
 			}
 
-			res, err := reviewer.ReviewFile(context.Background(), filePath, types.ReviewConfig{Stream: false}, loryCli, nil)
+			safePath, err := resolveWorkspacePath(filePath)
 			if err != nil {
-				sendError(req.ID, -32000, err.Error())
+				replyError(req.ID, -32602, err.Error())
+				return
+			}
+
+			res, err := reviewer.ReviewFile(context.Background(), safePath, types.ReviewConfig{Stream: false}, loryCli, nil)
+			if err != nil {
+				replyError(req.ID, -32000, err.Error())
 				return
 			}
 
 			data, _ := json.MarshalIndent(res.Findings, "", "  ")
-			sendResponse(req.ID, map[string]interface{}{
+			replyResult(req.ID, map[string]interface{}{
 				"content": []map[string]interface{}{
 					{"type": "text", "text": fmt.Sprintf("Lory review for %s (%d lines):\n\n%s", res.FilePath, res.Lines, string(data))},
 				},
@@ -192,24 +323,24 @@ func handleRequest(req *JSONRPCRequest) {
 		case "lory_scan_target":
 			rawURL, _ := callParams.Arguments["url"].(string)
 			if rawURL == "" {
-				sendError(req.ID, -32602, "url is required")
+				replyError(req.ID, -32602, "url is required")
 				return
 			}
 
 			parsedURL, err := url.ParseRequestURI(rawURL)
 			if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
-				sendError(req.ID, -32602, "invalid url: must be a valid http or https URL")
+				replyError(req.ID, -32602, "invalid url: must be a valid http or https URL")
 				return
 			}
 
 			scanRes, err := webscan.ScanTargetURLWithClient(context.Background(), loryCli, rawURL)
 			if err != nil {
-				sendError(req.ID, -32000, err.Error())
+				replyError(req.ID, -32000, err.Error())
 				return
 			}
 
 			data, _ := json.MarshalIndent(scanRes, "", "  ")
-			sendResponse(req.ID, map[string]interface{}{
+			replyResult(req.ID, map[string]interface{}{
 				"content": []map[string]interface{}{
 					{"type": "text", "text": string(data)},
 				},
@@ -220,23 +351,23 @@ func handleRequest(req *JSONRPCRequest) {
 			title, _ := callParams.Arguments["title"].(string)
 
 			if strings.TrimSpace(cwe) == "" && strings.TrimSpace(title) == "" {
-				sendError(req.ID, -32602, "at least one of 'cwe' or 'title' is required")
+				replyError(req.ID, -32602, "at least one of 'cwe' or 'title' is required")
 				return
 			}
 
 			explanation := FormatExplanation(cwe, title)
-			sendResponse(req.ID, map[string]interface{}{
+			replyResult(req.ID, map[string]interface{}{
 				"content": []map[string]interface{}{
 					{"type": "text", "text": explanation},
 				},
 			})
 
 		default:
-			sendError(req.ID, -32601, fmt.Sprintf("Unknown tool: %s", callParams.Name))
+			replyError(req.ID, -32601, fmt.Sprintf("Unknown tool: %s", callParams.Name))
 		}
 
 	default:
-		sendError(req.ID, -32601, fmt.Sprintf("Method not found: %s", req.Method))
+		replyError(req.ID, -32601, fmt.Sprintf("Method not found: %s", req.Method))
 	}
 }
 

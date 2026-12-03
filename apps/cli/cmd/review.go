@@ -2,12 +2,13 @@ package cmd
 
 import (
 	"context"
-	"encoding/json"
+	"crypto/tls"
+	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/Lorikeet-Security/lory-cli/pkg/auth"
 	"github.com/Lorikeet-Security/lory-cli/pkg/client"
@@ -18,15 +19,16 @@ import (
 
 func RunReview(args []string) error {
 	fs := flag.NewFlagSet("review", flag.ContinueOnError)
-	baseURLFlag := fs.String("base-url", client.DefaultBaseURL, "Base URL of Lorikeet Security platform")
-	tokenFlag := fs.String("token", "", "Lory access token (or set LORIKEET_TOKEN)")
+	common := registerCommonScanFlags(fs, "table")
 	fixFlag := fs.Bool("fix", false, "Automatically apply suggested Lory quick fixes to source files")
-	streamFlag := fs.Bool("stream", true, "Stream findings in real-time as they arrive")
-	maxLinesFlag := fs.Int("max-lines", 1500, "Maximum file line count before skipping")
-	minSevFlag := fs.String("min-severity", "low", "Minimum severity to report: critical, high, medium, low, info")
-	formatFlag := fs.String("format", "table", "Output format: table, json, mcp")
-	outputMCPFlag := fs.Bool("output-mcp", false, "Output scan findings in spec-compliant MCP resource format")
-	if err := fs.Parse(args); err != nil {
+	insecureFlag := fs.Bool("insecure", false, "Skip TLS certificate verification")
+	if err := parseFlagsReordered(fs, args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if err := common.validate(); err != nil {
 		return err
 	}
 
@@ -35,34 +37,40 @@ func RunReview(args []string) error {
 		targets = []string{"."}
 	}
 
-	if *formatFlag == "table" {
+	if common.Format == "table" {
 		tui.PrintBanner()
 	}
 
-	token := *tokenFlag
+	token := common.Token
 	if token == "" {
 		token = auth.GetToken()
 	}
 
 	cfg := types.ReviewConfig{
-		BaseURL:      *baseURLFlag,
+		BaseURL:      common.BaseURL,
 		Token:        token,
-		MinSeverity:  types.Severity(*minSevFlag),
-		Stream:       *streamFlag,
+		MinSeverity:  types.Severity(common.MinSeverity),
+		Stream:       common.Stream,
 		ApplyFixes:   *fixFlag,
-		MaxFileLines: *maxLinesFlag,
-		Format:       *formatFlag,
+		MaxFileLines: common.MaxLines,
+		Format:       common.Format,
 	}
 
 	loryCli := client.NewLoryClient(cfg.BaseURL, cfg.Token)
+	if *insecureFlag {
+		loryCli.HTTPClient.Transport = &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		}
+	}
 
 	ctx := context.Background()
 	totalFindings := 0
 	findingIdx := 1
 	allFindings := make([]types.LoryFinding, 0)
 	allResults := make([]reviewer.FileReviewResult, 0)
+	var targetErrs []error
 
-	if *formatFlag == "table" {
+	if common.Format == "table" {
 		fmt.Printf("%sLory AI Code Review%s\n", tui.ColorBold, tui.ColorReset)
 		fmt.Printf("Endpoint:  %s%s%s\n", tui.ColorCyan, loryCli.BaseURL+client.ReviewEndpoint, tui.ColorReset)
 		if token != "" {
@@ -74,12 +82,12 @@ func RunReview(args []string) error {
 	}
 
 	for _, target := range targets {
-		if *formatFlag == "table" {
+		if common.Format == "table" {
 			tui.Spin(fmt.Sprintf("Reviewing %s with Lory...", target), 200)
 		}
 
 		results, err := reviewer.ReviewPath(ctx, target, cfg, loryCli, func(f types.LoryFinding) {
-			if *formatFlag == "table" && cfg.Stream {
+			if common.Format == "table" && cfg.Stream {
 				tui.RenderLoryFinding(f, findingIdx)
 				findingIdx++
 			}
@@ -87,6 +95,7 @@ func RunReview(args []string) error {
 
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "%sError reviewing %s:%s %v\n", tui.ColorRed, target, tui.ColorReset, err)
+			targetErrs = append(targetErrs, fmt.Errorf("%s: %w", target, err))
 			continue
 		}
 
@@ -94,7 +103,7 @@ func RunReview(args []string) error {
 			totalFindings += len(res.Findings)
 			allFindings = append(allFindings, res.Findings...)
 			allResults = append(allResults, res)
-			if *formatFlag == "table" && !cfg.Stream {
+			if common.Format == "table" && !cfg.Stream {
 				for _, f := range res.Findings {
 					tui.RenderLoryFinding(f, findingIdx)
 					findingIdx++
@@ -103,36 +112,32 @@ func RunReview(args []string) error {
 		}
 	}
 
-	if *outputMCPFlag || *formatFlag == "mcp" {
-		mcpPayload := map[string]interface{}{
-			"uri":      "lorikeet://code-review/findings",
-			"name":     "Lory Code Review Findings",
-			"mimeType": "application/json",
-			"text": map[string]interface{}{
-				"target":         targets[0],
-				"timestamp":      time.Now().UTC().Format(time.RFC3339),
-				"total_findings": totalFindings,
-				"findings":       allFindings,
-			},
-		}
-		data, err := json.MarshalIndent(mcpPayload, "", "  ")
-		if err != nil {
+	switch common.Format {
+	case "mcp":
+		if err := printReviewMCP(targets[0], totalFindings, allFindings); err != nil {
 			return err
 		}
-		fmt.Println(string(data))
-		return nil
-	} else if *formatFlag == "json" {
-		out := map[string]interface{}{
-			"total_findings": totalFindings,
-			"findings":       allFindings,
-			"results":        allResults,
-		}
-		data, err := json.MarshalIndent(out, "", "  ")
-		if err != nil {
+	case "json":
+		if err := printReviewJSON(totalFindings, allFindings, allResults); err != nil {
 			return err
 		}
-		fmt.Println(string(data))
-	} else if *formatFlag == "table" {
+	case "text":
+		if totalFindings == 0 {
+			fmt.Println("0 findings detected.")
+		} else {
+			for i, f := range allFindings {
+				cwePart := ""
+				if f.CWE != "" {
+					cwePart = " (" + f.CWE + ")"
+				}
+				fmt.Printf("%d. [%s] %s%s - %s:%d\n", i+1, strings.ToUpper(string(f.Severity)), f.Title, cwePart, f.FilePath, f.Line)
+				if f.Detail != "" {
+					fmt.Printf("   %s\n", f.Detail)
+				}
+			}
+			fmt.Printf("%d finding(s) detected.\n", totalFindings)
+		}
+	case "table":
 		fmt.Printf("\n%sReview Complete:%s %d finding(s) detected.\n", tui.ColorBold, tui.ColorReset, totalFindings)
 		if *fixFlag {
 			fmt.Printf("%s✔ Applied all available quick fixes!%s\n", tui.ColorGreen, tui.ColorReset)
@@ -142,11 +147,15 @@ func RunReview(args []string) error {
 		tui.RenderPLGUpsell(totalFindings, token != "", targets[0])
 	}
 
-	if totalFindings > 0 && os.Getenv("CI") != "" {
-		return fmt.Errorf("lory review found %d security issues", totalFindings)
+	if len(targetErrs) > 0 {
+		return errors.Join(targetErrs...)
 	}
 
-	return nil
+	severities := make([]types.Severity, 0, len(allFindings))
+	for _, f := range allFindings {
+		severities = append(severities, f.Severity)
+	}
+	return checkFailOnGate(common.FailOn, severities, true, "lory review")
 }
 
 func RunFix(args []string) error {
@@ -155,7 +164,20 @@ func RunFix(args []string) error {
 }
 
 func RunToken(args []string) error {
-	if len(args) == 0 {
+	fs := flag.NewFlagSet("token", flag.ContinueOnError)
+	fs.Usage = func() {
+		fmt.Fprintf(fs.Output(), "Usage: lory token [set <token>|clear|show]\n\nManage Lorikeet/Lory access token for higher rate limits.\n")
+		fs.PrintDefaults()
+	}
+	if err := parseFlagsReordered(fs, args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+
+	pos := fs.Args()
+	if len(pos) == 0 {
 		token := auth.GetToken()
 		if token == "" {
 			fmt.Println("No access token set. Running on anonymous tier (30 requests/min).")
@@ -170,13 +192,13 @@ func RunToken(args []string) error {
 		return nil
 	}
 
-	sub := args[0]
+	sub := pos[0]
 	switch sub {
 	case "set":
-		if len(args) < 2 {
+		if len(pos) < 2 {
 			return fmt.Errorf("missing token. Usage: lory token set <lkmcp_...>")
 		}
-		tok := args[1]
+		tok := pos[1]
 		if err := auth.SetToken(tok); err != nil {
 			return fmt.Errorf("failed to save token: %w", err)
 		}
@@ -202,7 +224,10 @@ func RunToken(args []string) error {
 func RunRequestReview(args []string) error {
 	fs := flag.NewFlagSet("request-review", flag.ContinueOnError)
 	notesFlag := fs.String("notes", "", "Additional context or developer notes for the Lorikeet assessment team")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlagsReordered(fs, args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
 		return err
 	}
 
@@ -217,22 +242,14 @@ func RunRequestReview(args []string) error {
 	}
 
 	tui.PrintBanner()
-	fmt.Printf("%sEscalate to Lorikeet Human Security Review%s\n", tui.ColorBold, tui.ColorReset)
+	fmt.Printf("%sHuman Security Review Escalation%s\n", tui.ColorBold, tui.ColorReset)
 	fmt.Printf("• Finding ID:  %s%s%s\n", tui.ColorCyan, findingID, tui.ColorReset)
 	if *notesFlag != "" {
 		fmt.Printf("• Notes:       %s\n", *notesFlag)
 	}
 	fmt.Println()
+	fmt.Println("Escalating findings to Lorikeet's human security team is not available from this CLI endpoint yet.")
+	fmt.Printf("Please submit or escalate %s via the Talon web dashboard:\n  %shttps://lorikeetsecurity.com/talon/dashboard%s\n\n", findingID, tui.ColorCyan, tui.ColorReset)
 
-	tui.Spin("Packaging finding AST context and verification telemetry...", 300)
-	tui.Spin("Submitting ticket to Lorikeet Senior Red Team triage queue...", 400)
-
-	fmt.Printf("\n%s✔ Review Request Dispatched!%s\n", tui.ColorGreen, tui.ColorReset)
-	fmt.Printf("  Finding ID:     %s\n", findingID)
-	fmt.Printf("  Status:         %s\n", tui.StatusBadge(types.StatusOpen))
-	fmt.Printf("  Ticket ID:      REV-%s-HUMAN\n", findingID)
-	fmt.Printf("  Assigned Team:  Lorikeet Application Security Operations (Tier 3)\n")
-	fmt.Printf("  SLA Target:     < 4 hours response with tailored exploit validation\n\n")
-
-	return nil
+	return fmt.Errorf("human review escalation for %s requires the Talon web dashboard (https://lorikeetsecurity.com/talon/dashboard)", findingID)
 }

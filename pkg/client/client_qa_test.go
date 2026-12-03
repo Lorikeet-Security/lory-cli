@@ -3,6 +3,7 @@ package client_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -169,5 +170,115 @@ func TestScanWebTarget_ErrorsAndSuccess(t *testing.T) {
 }
 
 func TestReviewCode_SSEKnownBugs(t *testing.T) {
-	t.Skip("Known bug: readSSEStream uses default 64KB bufio.Scanner, drops final event without trailing newline, drops multi-line data newlines, and ReviewCode fails JSON unmarshal if server returns text/event-stream when onFinding is nil")
+	largeDetail := strings.Repeat("A", 100*1024) // >64KB default bufio.Scanner limit
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+
+		switch r.Header.Get("Authorization") {
+		case "Bearer eof-finding":
+			// Final finding event at EOF with no trailing blank line and Line == 0
+			_, _ = w.Write([]byte("event: finding\ndata: {\"line\":0,\"severity\":\"high\",\"title\":\"Missing CSP\"}\n"))
+			return
+		case "Bearer empty-finding":
+			// Empty finding object should be dropped, valid Line==0 with Detail kept
+			_, _ = w.Write([]byte("event: finding\ndata: {}\n\n"))
+			_, _ = w.Write([]byte("event: finding\ndata: {\"line\":0,\"detail\":\"Global config issue\"}\n\n"))
+			return
+		default:
+			// >64KB payload + multi-line data: lines + Line == 0 + done at EOF without trailing blank line
+			f1, _ := json.Marshal(types.LoryFinding{
+				Line:     0,
+				Severity: types.SeverityMedium,
+				Title:    "Large file-level finding",
+				Detail:   largeDetail,
+			})
+			_, _ = w.Write([]byte("event: finding\n"))
+			_, _ = w.Write([]byte("data: " + string(f1) + "\n\n"))
+
+			_, _ = w.Write([]byte("event: finding\n"))
+			_, _ = w.Write([]byte("data: {\"line\": 9,\n"))
+			_, _ = w.Write([]byte("data: \"severity\": \"high\",\n"))
+			_, _ = w.Write([]byte("data: \"title\": \"Multi-line data\"}\n\n"))
+
+			_, _ = w.Write([]byte("event: done\n"))
+			_, _ = w.Write([]byte("data: {\"summary\":\"completed without trailing newline\"}"))
+		}
+	}))
+	defer srv.Close()
+
+	// 1. Streaming with callback: handles >64KB event, Line==0, multi-line data, and EOF done
+	var streamed []types.LoryFinding
+	resp, err := client.NewLoryClient(srv.URL, "full").ReviewCode(
+		context.Background(),
+		types.LoryReviewRequest{Code: "x", Language: "js", Filename: "a.js", Stream: true},
+		func(f types.LoryFinding) { streamed = append(streamed, f) },
+	)
+	if err != nil {
+		t.Fatalf("SSE ReviewCode failed: %v", err)
+	}
+	if len(resp.Findings) != 2 || len(streamed) != 2 {
+		t.Fatalf("expected 2 findings, got resp=%d streamed=%d", len(resp.Findings), len(streamed))
+	}
+	if resp.Findings[0].Line != 0 || len(resp.Findings[0].Detail) != len(largeDetail) {
+		t.Fatalf("expected large Line==0 finding intact, got line=%d detailLen=%d", resp.Findings[0].Line, len(resp.Findings[0].Detail))
+	}
+	if resp.Findings[1].Line != 9 || resp.Findings[1].Title != "Multi-line data" {
+		t.Fatalf("unexpected multi-line finding: %+v", resp.Findings[1])
+	}
+	if resp.Summary != "completed without trailing newline" {
+		t.Fatalf("expected EOF summary, got %q", resp.Summary)
+	}
+
+	// 2. Server returns text/event-stream even when onFinding is nil
+	respNilCb, err := client.NewLoryClient(srv.URL, "full").ReviewCode(
+		context.Background(),
+		types.LoryReviewRequest{Code: "x", Language: "js", Filename: "a.js", Stream: false},
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("expected SSE response with nil callback to succeed, got %v", err)
+	}
+	if len(respNilCb.Findings) != 2 || respNilCb.Summary != "completed without trailing newline" {
+		t.Fatalf("unexpected nil-callback SSE result: %+v", respNilCb)
+	}
+
+	// 3. Final finding event at EOF without trailing blank line
+	respEOF, err := client.NewLoryClient(srv.URL, "eof-finding").ReviewCode(
+		context.Background(),
+		types.LoryReviewRequest{Code: "x", Language: "js", Filename: "a.js", Stream: true},
+		nil,
+	)
+	if err != nil || len(respEOF.Findings) != 1 || respEOF.Findings[0].Title != "Missing CSP" {
+		t.Fatalf("expected EOF finding without trailing blank line, got resp=%+v err=%v", respEOF, err)
+	}
+
+	// 4. Empty finding dropped, Detail-only Line==0 kept
+	respDetail, err := client.NewLoryClient(srv.URL, "empty-finding").ReviewCode(
+		context.Background(),
+		types.LoryReviewRequest{Code: "x", Language: "js", Filename: "a.js", Stream: true},
+		nil,
+	)
+	if err != nil || len(respDetail.Findings) != 1 || respDetail.Findings[0].Detail != "Global config issue" {
+		t.Fatalf("expected 1 Detail-only finding, got resp=%+v err=%v", respDetail, err)
+	}
+
+	// 5. Typed APIError vs ConnectionError
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte("forbidden"))
+	}))
+	defer errSrv.Close()
+
+	_, apiErrRaw := client.NewLoryClient(errSrv.URL, "tok").ReviewCode(context.Background(), types.LoryReviewRequest{Code: "x"}, nil)
+	var apiErr *client.APIError
+	if !errors.As(apiErrRaw, &apiErr) || apiErr.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected *client.APIError with 403, got %T (%v)", apiErrRaw, apiErrRaw)
+	}
+
+	_, connErrRaw := client.NewLoryClient("http://127.0.0.1:1", "tok").ReviewCode(context.Background(), types.LoryReviewRequest{Code: "x"}, nil)
+	var connErr *client.ConnectionError
+	if !errors.As(connErrRaw, &connErr) {
+		t.Fatalf("expected *client.ConnectionError, got %T (%v)", connErrRaw, connErrRaw)
+	}
 }

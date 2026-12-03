@@ -3,11 +3,14 @@ package reviewer_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/Lorikeet-Security/lory-cli/pkg/client"
@@ -173,5 +176,150 @@ func TestApplyFixesToFile_OrderedAndMultiLineAndEmpty(t *testing.T) {
 }
 
 func TestReviewer_KnownBugs(t *testing.T) {
-	t.Skip("Known bug: ReviewFile silently swallows 401/429/500 API errors and falls back to local regexes, ApplyFixesToFile corrupts lines when findings are unsorted or share a line, and ReviewPath sends test files to remote API")
+	// 1. ReviewFile & ReviewPath return HTTP/API errors (401/403/429/500/invalid JSON) instead of silent local fallback
+	statuses := []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"unauthorized", http.StatusUnauthorized, ""},
+		{"forbidden", http.StatusForbidden, "forbidden"},
+		{"ratelimit", http.StatusTooManyRequests, ""},
+		{"servererr", http.StatusInternalServerError, ""},
+		{"badjson", http.StatusOK, "{corrupt"},
+	}
+
+	for _, tc := range statuses {
+		t.Run("api_error_"+tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				if tc.body != "" {
+					_, _ = w.Write([]byte(tc.body))
+				}
+			}))
+			defer srv.Close()
+
+			dir := t.TempDir()
+			fp := filepath.Join(dir, "vuln.js")
+			_ = os.WriteFile(fp, []byte(`const sql = "SELECT * FROM users WHERE id = " + req.query.id;`), 0644)
+
+			cli := client.NewLoryClient(srv.URL, "tok")
+			if _, err := reviewer.ReviewFile(context.Background(), fp, types.ReviewConfig{MinSeverity: types.SeverityLow}, cli, nil); err == nil {
+				t.Fatalf("expected ReviewFile to return error on %s, got nil", tc.name)
+			} else {
+				var apiErr *client.APIError
+				if !errors.As(err, &apiErr) {
+					t.Fatalf("expected *client.APIError for %s, got %T (%v)", tc.name, err, err)
+				}
+			}
+
+			if _, err := reviewer.ReviewPath(context.Background(), dir, types.ReviewConfig{MinSeverity: types.SeverityLow}, cli, nil); err == nil {
+				t.Fatalf("expected ReviewPath to return error on %s, got nil", tc.name)
+			}
+		})
+	}
+
+	// 2. Connectivity error falls back to local analysis and emits warning to os.Stderr
+	t.Run("offline_fallback_warns_stderr", func(t *testing.T) {
+		dir := t.TempDir()
+		fp := filepath.Join(dir, "vuln.js")
+		_ = os.WriteFile(fp, []byte(`const sql = "SELECT * FROM users WHERE id = " + req.query.id;`), 0644)
+
+		origStderr := os.Stderr
+		rPipe, wPipe, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.Stderr = wPipe
+
+		cli := client.NewLoryClient("http://127.0.0.1:1", "tok")
+		res, reviewErr := reviewer.ReviewFile(context.Background(), fp, types.ReviewConfig{MinSeverity: types.SeverityLow}, cli, nil)
+
+		_ = wPipe.Close()
+		os.Stderr = origStderr
+		stderrBytes, _ := io.ReadAll(rPipe)
+		_ = rPipe.Close()
+
+		if reviewErr != nil {
+			t.Fatalf("expected offline fallback to succeed, got %v", reviewErr)
+		}
+		if res.FromAPI || len(res.Findings) != 1 {
+			t.Fatalf("expected local fallback finding, got %+v", res)
+		}
+		if !strings.Contains(strings.ToLower(string(stderrBytes)), "warning") || !strings.Contains(string(stderrBytes), "local") {
+			t.Fatalf("expected clear stderr warning on offline fallback, got %q", string(stderrBytes))
+		}
+	})
+
+	// 3. ReviewPath skips test files (never sends them to remote API)
+	t.Run("review_path_skips_test_files", func(t *testing.T) {
+		var mu sync.Mutex
+		var requestedFiles []string
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req types.LoryReviewRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			mu.Lock()
+			requestedFiles = append(requestedFiles, req.Filename)
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(types.LoryReviewResponse{Success: true, Summary: "ok"})
+		}))
+		defer srv.Close()
+
+		dir := t.TempDir()
+		_ = os.WriteFile(filepath.Join(dir, "prod.js"), []byte("const ok = 1;\n"), 0644)
+		_ = os.WriteFile(filepath.Join(dir, "prod.test.js"), []byte(`const api_key = "secret_key_1234567890";`), 0644)
+		_ = os.WriteFile(filepath.Join(dir, "prod.spec.ts"), []byte(`const api_key = "secret_key_1234567890";`), 0644)
+		_ = os.WriteFile(filepath.Join(dir, "prod_test.go"), []byte("package main\n"), 0644)
+		_ = os.MkdirAll(filepath.Join(dir, "tests"), 0755)
+		_ = os.WriteFile(filepath.Join(dir, "tests", "helper.js"), []byte(`const api_key = "secret_key_1234567890";`), 0644)
+		_ = os.MkdirAll(filepath.Join(dir, "__tests__"), 0755)
+		_ = os.WriteFile(filepath.Join(dir, "__tests__", "mock.ts"), []byte(`const api_key = "secret_key_1234567890";`), 0644)
+		_ = os.MkdirAll(filepath.Join(dir, "fixtures"), 0755)
+		_ = os.WriteFile(filepath.Join(dir, "fixtures", "bad.py"), []byte(`api_key = "secret_key_1234567890"`), 0644)
+
+		cli := client.NewLoryClient(srv.URL, "tok")
+		results, err := reviewer.ReviewPath(context.Background(), dir, types.ReviewConfig{}, cli, nil)
+		if err != nil {
+			t.Fatalf("ReviewPath failed: %v", err)
+		}
+		if len(results) != 1 || filepath.Base(results[0].FilePath) != "prod.js" {
+			t.Fatalf("expected only prod.js to be reviewed, got %+v", results)
+		}
+		if len(requestedFiles) != 1 || requestedFiles[0] != "prod.js" {
+			t.Fatalf("expected only prod.js sent to API, got %v", requestedFiles)
+		}
+
+		// Direct single test file call to ReviewPath also skips remote API
+		singleRes, err := reviewer.ReviewPath(context.Background(), filepath.Join(dir, "prod.test.js"), types.ReviewConfig{}, cli, nil)
+		if err != nil || len(singleRes) != 0 {
+			t.Fatalf("expected single test file ReviewPath to skip, got res=%+v err=%v", singleRes, err)
+		}
+	})
+
+	// 4. ApplyFixesToFile handles unsorted, out-of-bounds, and conflicting same-line findings without corrupting neighbors
+	t.Run("apply_fixes_unsorted_bounds_and_same_line", func(t *testing.T) {
+		dir := t.TempDir()
+		fp := filepath.Join(dir, "unsorted.js")
+		orig := "line1\nline2\nline3\nline4\nline5\n"
+		_ = os.WriteFile(fp, []byte(orig), 0644)
+
+		findings := []types.LoryFinding{
+			{Line: 99, Severity: types.SeverityHigh, Fix: "oob"},
+			{Line: 0, Severity: types.SeverityHigh, Fix: "zero"},
+			{Line: 4, Severity: types.SeverityHigh, Fix: "// comment4\nfixed4"},
+			{Line: 2, Severity: types.SeverityLow, Fix: "// low\nlow2"},
+			{Line: 2, Severity: types.SeverityCritical, Fix: "// crit\ncrit2"},
+			{Line: 1, Severity: types.SeverityMedium, Fix: "// comment1\nfixed1"},
+		}
+		if err := reviewer.ApplyFixesToFile(fp, orig, findings); err != nil {
+			t.Fatalf("ApplyFixesToFile failed: %v", err)
+		}
+		got, _ := os.ReadFile(fp)
+		want := "// comment1\nfixed1\n// crit\n// low\ncrit2\nline3\n// comment4\nfixed4\nline5\n"
+		if string(got) != want {
+			t.Fatalf("unexpected fixed content:\ngot:\n%q\nwant:\n%q", string(got), want)
+		}
+	})
 }
