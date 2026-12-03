@@ -81,7 +81,7 @@ func GenerateSARIF(findings []types.VulnerabilityFinding) ([]byte, error) {
 				"tool": map[string]interface{}{
 					"driver": map[string]interface{}{
 						"name":            "Lorikeet Lory",
-						"version":         "1.2.5",
+						"version":         "1.3.0",
 						"informationUri": "https://lorikeetsecurity.com/lory",
 						"rules":           rules,
 					},

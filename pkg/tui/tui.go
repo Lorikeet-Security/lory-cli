@@ -127,7 +127,7 @@ func PrintBanner() {
 | |      / _ \ |  _ \ \ \ / /  ` + cCyan + cBold + `LORIKEET SECURITY` + cReset + `
 | |     | | | || |_) | \ V /   ` + cDim + `AI Security Analyst & PTaaS Platform` + cReset + `
 | |___  | |_| ||  _ <   | |    ` + cGreen + `Lory Review & Web Security Scanner` + cReset + `
-|_____|  \___/ |_| \_\  |_|    ` + cGray + `v1.2.5` + cReset + `
+|_____|  \___/ |_| \_\  |_|    ` + cGray + `v1.3.0` + cReset + `
 `
 	fmt.Println(banner)
 }

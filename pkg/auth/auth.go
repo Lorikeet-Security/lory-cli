@@ -225,7 +225,7 @@ func fetchUserInfoEndpoint(ctx context.Context, client *http.Client, fullURL, ac
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "Lorikeet-Lory-CLI/1.2.5")
+	req.Header.Set("User-Agent", "Lorikeet-Lory-CLI/1.3.0")
 
 	resp, err := client.Do(req)
 	if err != nil {
@@ -588,7 +588,7 @@ func ExchangeOAuthCode(ctx context.Context, tokenURL, clientID, code, redirectUR
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "Lorikeet-Lory-CLI/1.2.5")
+	req.Header.Set("User-Agent", "Lorikeet-Lory-CLI/1.3.0")
 
 	client := &http.Client{Timeout: 15 * time.Second}
 	resp, err := client.Do(req)

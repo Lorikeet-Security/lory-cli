@@ -47,7 +47,7 @@ const (
 	DefaultBaseURL   = "https://lorikeetsecurity.com"
 	ReviewEndpoint   = "/ptaas/ajax/lory-code-review.php"
 	WebScanEndpoint  = "/ptaas/tools/scan-api.php"
-	UserAgent        = "Lorikeet-Lory-CLI/1.2.5"
+	UserAgent        = "Lorikeet-Lory-CLI/1.3.0"
 )
 
 type FindingCallback func(finding types.LoryFinding)

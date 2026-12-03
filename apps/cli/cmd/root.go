@@ -10,7 +10,7 @@ import (
 	"github.com/Lorikeet-Security/lory-cli/pkg/tui"
 )
 
-const Version = "1.2.5"
+const Version = "1.3.0"
 
 // PrintHelp renders the CLI usage, command catalog, and flag reference.
 func PrintHelp() {
