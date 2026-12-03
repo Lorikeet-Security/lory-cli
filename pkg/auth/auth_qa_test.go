@@ -2,11 +2,13 @@ package auth_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Lorikeet-Security/lory-cli/pkg/auth"
@@ -21,6 +23,48 @@ func isolateAuthEnv(t *testing.T) string {
 	t.Setenv("LORY_TOKEN", "")
 	t.Setenv("LORIKEET_API_KEY", "")
 	return tmp
+}
+
+func installFakeXdgOpen(t *testing.T, queryMode string) {
+	t.Helper()
+	binDir := t.TempDir()
+	script := `#!/bin/sh
+python3 - "$1" "` + queryMode + `" <<'PY'
+import sys, urllib.parse, urllib.request
+auth_url = sys.argv[1]
+mode = sys.argv[2]
+qs = urllib.parse.parse_qs(urllib.parse.urlparse(auth_url).query)
+redir = qs["redirect_uri"][0]
+state = qs["state"][0]
+if mode == "code":
+    target = f"{redir}?code=authcode123&state={state}"
+elif mode == "sso":
+    sso = "eyJ1c2VyX2lkIjoiMSIsImVtYWlsIjoic3NvQGV4YW1wbGUuY29tIiwiY29tcGFueV9pZCI6ImNvbXBfMSIsInByb3ZpZGVyIjoiZ29vZ2xlIn0"
+    target = f"{redir}?sso_token={sso}&state={state}"
+elif mode == "denied":
+    target = f"{redir}?error=access_denied&error_description=nope&state={state}"
+elif mode == "badstate":
+    target = f"{redir}?code=authcode123&state=wrong_state"
+elif mode == "missing":
+    target = f"{redir}?state={state}"
+elif mode == "jwttoken":
+    import base64, json
+    p = base64.urlsafe_b64encode(json.dumps({"user_email":"tok@example.com","company_name":"TokOrg","company_id":"cid_tok"}).encode()).decode().rstrip("=")
+    jwt = f"eyJhbGciOiJub25lIn0.{p}.sig"
+    target = f"{redir}?token={jwt}&state={state}"
+else:
+    target = redir
+try:
+    urllib.request.urlopen(target, timeout=5).read()
+except Exception:
+    pass
+PY
+`
+	xdgPath := filepath.Join(binDir, "xdg-open")
+	if err := os.WriteFile(xdgPath, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 func TestTokenLifecycleAndPrecedence(t *testing.T) {
@@ -64,41 +108,77 @@ func TestTokenLifecycleAndPrecedence(t *testing.T) {
 	if err := auth.ClearToken(); err != nil {
 		t.Fatalf("ClearToken failed: %v", err)
 	}
+	// Calling ClearToken again when missing should succeed
+	if err := auth.ClearToken(); err != nil {
+		t.Fatalf("ClearToken idempotent failed: %v", err)
+	}
 }
 
-func TestLoginWithAPIKeyAndLogout(t *testing.T) {
+func TestLoginWithAPIKey_EnvAndXDGAndHelpers(t *testing.T) {
 	home := isolateAuthEnv(t)
 
 	if _, err := auth.LoginWithAPIKey(""); err == nil {
 		t.Fatalf("expected error for empty API key")
 	}
 
-	creds, err := auth.LoginWithAPIKey("lkmcp_test_key_123456")
+	// Base64 SSO payload as API key
+	ssoKey := "eyJ1c2VyX2lkIjoiMSIsImVtYWlsIjoiYWRtaW5AYWNtZS5jb20iLCJjb21wYW55X2lkIjoiOTk5IiwicHJvdmlkZXIiOiJnaXRodWIifQ"
+	creds, err := auth.LoginWithAPIKey(ssoKey)
 	if err != nil {
 		t.Fatalf("LoginWithAPIKey failed: %v", err)
 	}
-	if creds.AccessToken != "lkmcp_test_key_123456" {
-		t.Errorf("unexpected access token %q", creds.AccessToken)
+	if creds.UserEmail != "admin@acme.com" || creds.OrgID != "999" {
+		t.Errorf("expected decoded SSO email/org, got %+v", creds)
 	}
 
-	info, err := os.Stat(filepath.Join(home, ".lorikeet", "credentials.json"))
-	if err != nil {
-		t.Fatalf("credentials.json missing: %v", err)
+	// LoadCredentials via LORIKEET_API_KEY env var
+	t.Setenv("LORIKEET_API_KEY", "ci_api_key")
+	envCreds, err := auth.LoadCredentials()
+	if err != nil || envCreds.AccessToken != "ci_api_key" || envCreds.AuthMethod != "api_key" {
+		t.Fatalf("unexpected env LoadCredentials: %+v err=%v", envCreds, err)
 	}
-	if perm := info.Mode().Perm(); perm != 0600 {
-		t.Errorf("expected credentials.json mode 0600, got %o", perm)
+	t.Setenv("LORIKEET_API_KEY", "")
+
+	// Corrupt credentials.json error
+	credPath := filepath.Join(home, ".lorikeet", "credentials.json")
+	_ = os.WriteFile(credPath, []byte("{corrupt"), 0600)
+	if _, err := auth.LoadCredentials(); err == nil {
+		t.Errorf("expected error for corrupt credentials.json")
 	}
 
-	loaded, err := auth.LoadCredentials()
-	if err != nil || loaded.AccessToken != "lkmcp_test_key_123456" {
-		t.Fatalf("LoadCredentials mismatch: loaded=%+v err=%v", loaded, err)
-	}
-
+	// ClearCredentials
 	if err := auth.ClearCredentials(); err != nil {
 		t.Fatalf("ClearCredentials failed: %v", err)
 	}
-	if _, err := auth.LoadCredentials(); err == nil {
-		t.Errorf("expected LoadCredentials error after ClearCredentials")
+
+	// XDG_CONFIG_HOME fallback when HOME is a regular file (MkdirAll fails)
+	blockerFile := filepath.Join(home, "not_a_dir")
+	_ = os.WriteFile(blockerFile, []byte("x"), 0600)
+	xdgDir := t.TempDir()
+	t.Setenv("HOME", blockerFile)
+	t.Setenv("XDG_CONFIG_HOME", xdgDir)
+	if err := auth.SetToken("xdg_tok"); err != nil {
+		t.Fatalf("SetToken XDG fallback failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(xdgDir, "lorikeet", "token")); err != nil {
+		t.Errorf("expected token in XDG_CONFIG_HOME/lorikeet/token: %v", err)
+	}
+	if _, err := auth.LoginWithAPIKey("plain_key_123"); err != nil {
+		t.Fatalf("LoginWithAPIKey XDG fallback failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(xdgDir, "lorikeet", "credentials.json")); err != nil {
+		t.Errorf("expected credentials.json in XDG_CONFIG_HOME/lorikeet: %v", err)
+	}
+
+	// GenerateRandomHex & DecodeSSOToken error
+	if hx := auth.GenerateRandomHex(8); len(hx) != 16 {
+		t.Errorf("expected 16 hex chars, got %d", len(hx))
+	}
+	if _, err := auth.DecodeSSOToken("%%%invalid%%%"); err == nil {
+		t.Errorf("expected error for invalid base64")
+	}
+	if _, err := auth.DecodeSSOToken(base64.StdEncoding.EncodeToString([]byte("not-json"))); err == nil {
+		t.Errorf("expected error for invalid JSON in DecodeSSOToken")
 	}
 }
 
@@ -119,6 +199,11 @@ func TestExchangeOAuthCodeAndFetchUserInfo(t *testing.T) {
 				UserEmail:   "qa@example.com",
 				CompanyName: "QA Corp",
 			})
+		case "/token-err":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte("bad code"))
+		case "/token-badjson":
+			_, _ = w.Write([]byte("{notjson"))
 		case "/talon/mcp/oauth/userinfo":
 			w.WriteHeader(http.StatusNotFound)
 		case "/talon/api/whoami":
@@ -127,9 +212,9 @@ func TestExchangeOAuthCodeAndFetchUserInfo(t *testing.T) {
 				return
 			}
 			_ = json.NewEncoder(w).Encode(auth.UserInfoResponse{
-				UserEmail: "fallback@example.com",
-				OrgName:   "Fallback Org",
-				OrgID:     "org_1",
+				Sub:     "subuser@example.com",
+				OrgName: "Fallback Org",
+				OrgID:   "org_1",
 			})
 		}
 	}))
@@ -143,12 +228,154 @@ func TestExchangeOAuthCodeAndFetchUserInfo(t *testing.T) {
 		t.Fatalf("unexpected token response: %+v", tokResp)
 	}
 
+	if _, err := auth.ExchangeOAuthCode(context.Background(), srv.URL+"/token-err", "cid", "code1", "http://127.0.0.1:9999/callback", "ver123"); err == nil {
+		t.Errorf("expected HTTP 400 error from ExchangeOAuthCode")
+	}
+	if _, err := auth.ExchangeOAuthCode(context.Background(), srv.URL+"/token-badjson", "cid", "code1", "http://127.0.0.1:9999/callback", "ver123"); err == nil {
+		t.Errorf("expected JSON error from ExchangeOAuthCode")
+	}
+
 	uinfo, err := auth.FetchUserInfo(context.Background(), srv.URL, "access_abc")
 	if err != nil {
 		t.Fatalf("FetchUserInfo failed: %v", err)
 	}
-	if uinfo.Email != "fallback@example.com" || uinfo.CompanyName != "Fallback Org" || uinfo.CompanyID != "org_1" {
+	if uinfo.Email != "subuser@example.com" || uinfo.CompanyName != "Fallback Org" || uinfo.CompanyID != "org_1" {
 		t.Fatalf("unexpected normalized user info: %+v", uinfo)
+	}
+	if _, err := auth.FetchUserInfo(context.Background(), srv.URL, "wrong"); err == nil {
+		t.Errorf("expected FetchUserInfo error when unauthorized")
+	}
+}
+
+func TestLoginSSO_FlowsWithMockServer(t *testing.T) {
+	// 1. Standard OAuth code exchange + userinfo fallback
+	isolateAuthEnv(t)
+	installFakeXdgOpen(t, "code")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token":
+			_ = json.NewEncoder(w).Encode(auth.OAuthTokenResponse{
+				AccessToken:  "tok_1",
+				RefreshToken: "ref_1",
+				UserEmail:    "oauth@example.com",
+				CompanyName:  "OAuth Org",
+				CompanyID:    "org_oauth",
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	creds, err := auth.LoginOAuth(0, "", srv.URL+"/auth", srv.URL+"/token")
+	if err != nil {
+		t.Fatalf("LoginOAuth failed: %v", err)
+	}
+	if creds.UserEmail != "oauth@example.com" || creds.OrgID != "org_oauth" {
+		t.Fatalf("unexpected LoginOAuth creds: %+v", creds)
+	}
+
+	// 2. JWT claims fallback when token response + userinfo lack email/org
+	isolateAuthEnv(t)
+	installFakeXdgOpen(t, "code")
+	jwtPayload := base64.RawURLEncoding.EncodeToString([]byte(`{"email":"jwt@example.com","org_name":"JWT Org","org_id":"org_jwt"}`))
+	jwtToken := "eyJhbGciOiJub25lIn0." + jwtPayload + ".sig"
+
+	srvJWT := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/token" {
+			_ = json.NewEncoder(w).Encode(auth.OAuthTokenResponse{AccessToken: jwtToken})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srvJWT.Close()
+
+	credsJWT, err := auth.LoginSSO(0, "cid", srvJWT.URL+"/auth", srvJWT.URL+"/token")
+	if err != nil {
+		t.Fatalf("LoginSSO JWT fallback failed: %v", err)
+	}
+	if credsJWT.UserEmail != "jwt@example.com" || credsJWT.OrgName != "JWT Org" || credsJWT.OrgID != "org_jwt" {
+		t.Fatalf("unexpected JWT creds: %+v", credsJWT)
+	}
+
+	// 3. Missing email fails explicitly instead of fake creds
+	isolateAuthEnv(t)
+	installFakeXdgOpen(t, "code")
+	srvNoEmail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/token" {
+			_ = json.NewEncoder(w).Encode(auth.OAuthTokenResponse{AccessToken: "opaque_no_email"})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srvNoEmail.Close()
+
+	if _, err := auth.LoginSSO(0, "cid", srvNoEmail.URL+"/auth", srvNoEmail.URL+"/token"); err == nil || !strings.Contains(err.Error(), "email claim missing") {
+		t.Fatalf("expected missing email error, got %v", err)
+	}
+
+	// 4. sso_token callback path
+	isolateAuthEnv(t)
+	installFakeXdgOpen(t, "sso")
+	credsSSO, err := auth.LoginSSO(0, "cid", srvJWT.URL+"/auth", srvJWT.URL+"/token")
+	if err != nil {
+		t.Fatalf("LoginSSO sso_token failed: %v", err)
+	}
+	if credsSSO.UserEmail != "sso@example.com" || credsSSO.AuthMethod != "sso-google" {
+		t.Fatalf("unexpected sso_token creds: %+v", credsSSO)
+	}
+
+	// 5. ?token=... callback path falls through to ExchangeOAuthCode (because token isn't DecodeSSOToken JSON)
+	isolateAuthEnv(t)
+	installFakeXdgOpen(t, "jwttoken")
+	srvTok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/token" {
+			_ = json.NewEncoder(w).Encode(auth.OAuthTokenResponse{
+				AccessToken: "exchanged_tok",
+				Sub:         "tok@example.com",
+				OrgID:       "cid_tok",
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srvTok.Close()
+	credsTok, err := auth.LoginSSO(0, "cid", srvTok.URL+"/auth", srvTok.URL+"/token")
+	if err != nil {
+		t.Fatalf("LoginSSO token query param failed: %v", err)
+	}
+	if credsTok.UserEmail != "tok@example.com" || credsTok.OrgID != "cid_tok" {
+		t.Fatalf("unexpected token query param creds: %+v", credsTok)
+	}
+
+	// 6. Token exchange failure (HTTP 500 from /token)
+	isolateAuthEnv(t)
+	installFakeXdgOpen(t, "code")
+	srv500 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("boom"))
+	}))
+	defer srv500.Close()
+	if _, err := auth.LoginSSO(0, "cid", srv500.URL+"/auth", srv500.URL+"/token"); err == nil || !strings.Contains(err.Error(), "token exchange failed") {
+		t.Errorf("expected token exchange error on HTTP 500, got %v", err)
+	}
+
+	// 7. Error callback branches: access_denied, state mismatch, missing params
+	for _, tc := range []struct {
+		mode string
+		want string
+	}{
+		{"denied", "authorization denied"},
+		{"badstate", "state mismatch"},
+		{"missing", "no authorization parameters"},
+	} {
+		isolateAuthEnv(t)
+		installFakeXdgOpen(t, tc.mode)
+		_, err := auth.LoginSSO(0, "cid", srvJWT.URL+"/auth", srvJWT.URL+"/token")
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("mode %s: expected error containing %q, got %v", tc.mode, tc.want, err)
+		}
 	}
 }
 

@@ -29,6 +29,26 @@ func TestBadgeNormalizeAndSnippets(t *testing.T) {
 	}
 }
 
+func TestBadge_SealLightLowScoreAndShieldMarkdown(t *testing.T) {
+	svg := badge.GenerateSVG(badge.BadgeOptions{
+		Style:  badge.StyleSeal,
+		Theme:  badge.ThemeLight,
+		Score:  82,
+		Target: "example.com",
+	})
+	if !strings.Contains(svg, "82/100") || !strings.Contains(svg, "#FFFFFF") {
+		t.Errorf("expected light seal badge with 82/100, got: %s", svg)
+	}
+
+	md := badge.GenerateMarkdown(badge.BadgeOptions{
+		Style:  badge.StyleShield,
+		Target: "acme.io",
+	})
+	if !strings.Contains(md, "lorikeet-secured-shield.svg") {
+		t.Errorf("expected shield filename in markdown, got %q", md)
+	}
+}
+
 func TestBadge_KnownBugs(t *testing.T) {
 	t.Skip("Known bug: badge HTML/SVG templates do not escape Target/VerifyURL/Status (XSS/attribute injection), GenerateMarkdown ignores StyleSeal/StyleMinimal and invalid Theme, and Score is not clamped to 0..100")
 }
