@@ -67,12 +67,6 @@ Whether run in your terminal, embedded into **Claude Code** and **Cursor** via t
 
 ---
 
-## Terminal Review Session
-
-The recording at the top of this page is a real `lory review .` run against a deliberately vulnerable sample app, on the anonymous tier with no login. Re-record it with [`vhs`](https://github.com/charmbracelet/vhs) from [`docs/demo/demo.tape`](docs/demo/demo.tape).
-
----
-
 ## Installation & Quickstart
 
 ### Method 1: Instant Install Script (Linux & macOS)
