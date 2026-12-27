@@ -1,70 +1,104 @@
-# Lorikeet Security CLI (`lory`) Documentation
+<p align="center">
+  <a href="https://lorikeetsecurity.com">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://lorikeetsecurity.com/images/lorikeet-logo-banner.png">
+      <source media="(prefers-color-scheme: light)" srcset="https://lorikeetsecurity.com/images/lorikeet-logo-banner-dark.png">
+      <img src="https://lorikeetsecurity.com/images/lorikeet-logo-banner.png" alt="Lorikeet Security Banner" width="420" />
+    </picture>
+  </a>
+</p>
 
-Welcome to the comprehensive technical documentation for **`lory`**, the official command-line interface and security engineering workstation for [Lorikeet Security](https://lorikeetsecurity.com).
+<h1 align="center">Lorikeet Security CLI (<code>lory</code>) Wiki</h1>
 
-`lory` combines developer-first **White-Box AI Code Review** with active **PTaaS (Penetration Testing as a Service) Web Security Scanning**, live **Trust Badge generation**, and **Model Context Protocol (MCP)** server integration.
+<p align="center">
+  <strong>Autonomous AI Security Analyst, AST Code Reviewer, PTaaS Web Scanner &amp; MCP Server</strong>
+</p>
+
+<p align="center">
+  <a href="https://github.com/Lorikeet-Security/lory-cli/releases/tag/v1.3.1"><img src="https://img.shields.io/badge/release-v1.3.1-db6574?style=for-the-badge&logo=github&logoColor=white" alt="Release v1.3.1"></a>
+  <a href="https://golang.org"><img src="https://img.shields.io/badge/Go-1.22+-00ADD8?style=for-the-badge&logo=go&logoColor=white" alt="Go 1.22+"></a>
+  <a href="https://modelcontextprotocol.io"><img src="https://img.shields.io/badge/MCP-2024--11--05-ba5663?style=for-the-badge&logo=anthropic&logoColor=white" alt="MCP"></a>
+  <a href="https://github.com/oasis-tcs/sarif-spec"><img src="https://img.shields.io/badge/SARIF-2.1.0-4caf50?style=for-the-badge" alt="SARIF 2.1.0"></a>
+</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Lorikeet-Security/lory-cli/main/docs/demo/demo-v130.gif" alt="lory CLI v1.3.1 help, commands, and flags" width="800" />
+</p>
+
+---
+
+## Workflow Overview
+
+```mermaid
+flowchart LR
+    Dev["Developer / CI / AI Agent"] --> Auth["lory login (Talon SSO / API Key)"]
+    Dev --> Code["lory review / diff / fix"]
+    Dev --> Web["lory scan https://app.example.com"]
+    Code --> Triage["lory findings & lory retest"]
+    Web --> Triage
+    Triage --> Export["lory export (SARIF / JSON / PDF / SOC 2 / Badge)"]
+    Dev --> MCP["lory mcp serve (Claude Code / Cursor)"]
+```
 
 ---
 
 ## Documentation Index
 
-Explore each technical domain in detail:
-
-| Document | Description |
+| Page | Covers |
 | :--- | :--- |
-| [**Architecture**](Architecture.md) | Architectural layout, engine pipelines, dual-mode analysis, and Mermaid sequence flows. |
-| [**Authentication**](Authentication.md) | Talon OAuth 2.0 PKCE loopback login, session lifecycle, token refresh, and credentials security. |
-| [**AI Code Review**](AI-Code-Review.md) | Real-time streaming SSE code reviews, AST parsing, CWE mapping, and in-place `--fix` auto-remediation. |
-| [**PTaaS Web Scanning**](PTaaS-Web-Scanning.md) | Active & passive web scanning via `/ptaas/tools/scan-api.php`, security score computation, and audit checks. |
-| [**Trust Badges**](Trust-Badges.md) | Cryptographic trust seals, dual-tone shield, SaaS dark/light pills, and SVG/HTML/Markdown exports. |
-| [**MCP Integration**](MCP-Integration.md) | Model Context Protocol (`lory mcp serve`) stdio server for Claude Code, Cursor, and agent sidecars. |
-| [**CI/CD Integration**](CI-CD.md) | Headless automation, GitHub Actions, GitLab CI, and SARIF 2.1.0 security reporting. |
+| [**CLI Reference**](CLI-Reference) | Complete reference for `findings`, `export` (PDF, SARIF, SOC 2, JSON), `retest`, `diff`, `token`, `auth`, `chat`, `request-review`, flags & env vars |
+| [**Architecture**](Architecture) | Dual-mode local + cloud engine, Go package layout, and sequence diagrams |
+| [**Authentication**](Authentication) | Talon OAuth 2.0 PKCE loopback login, `LORIKEET_TOKEN`, keychain/file storage & refresh |
+| [**AI Code Review**](AI-Code-Review) | Real-time SSE code reviews across 25+ languages, AST parsing, CWE mapping & `--fix` |
+| [**PTaaS Web Scanning**](PTaaS-Web-Scanning) | Active & passive web scanning, security score calculation, and audit checks |
+| [**Trust Badges**](Trust-Badges) | Dual-tone shield & SaaS pill badges (`VERIFIED`, `PASSED`, `AUDITED`) in SVG/HTML/Markdown |
+| [**MCP Integration**](MCP-Integration) | `lory mcp serve` stdio server setup for Claude Code, Cursor & agent sidecars |
+| [**CI/CD Pipelines**](CI-CD) | GitHub Actions, GitLab CI, `--fail-on`, and SARIF 2.1.0 security tab uploads |
 
 ---
 
 ## Quickstart
 
-### 1. Installation
+### 1. Install
 
-#### Standalone Binary (Linux & macOS)
 ```bash
-curl -fsSL https://lorikeetsecurity.com/install.sh | bash
+# Quick install script (Linux & macOS)
+curl -fsSL https://raw.githubusercontent.com/Lorikeet-Security/lory-cli/main/install.sh | bash
 ```
 
-#### Via Go Compiler
 ```bash
-go install github.com/Lorikeet-Security/lory-cli@latest
-# Or install the `lory` binary name directly:
+# Or via Go
 go install github.com/Lorikeet-Security/lory-cli/cmd/lory@latest
 ```
 
-#### Verification
 ```bash
 lory version
 # Output: lory version 1.3.1 (Lorikeet Security AI Reviewer)
 ```
 
----
+> [!TIP]
+> Pre-compiled static binaries for Linux (`amd64`/`arm64`), macOS (`arm64`/`amd64`), and Windows (`amd64`) are available on the [Releases page](https://github.com/Lorikeet-Security/lory-cli/releases/tag/v1.3.1) with SHA-256 verification in `checksums.txt`.
 
 ### 2. Five-Minute Workflow
 
 ```bash
-# 1. Authenticate with Talon SSO
+# 1. Authenticate via Talon SSO (or set LORIKEET_TOKEN)
 lory login
 
-# 2. Verify identity & organization context
+# 2. Verify active session & organization
 lory whoami
 
-# 3. Review local repository with streaming findings
+# 3. Review code (or only staged/changed files in git)
 lory review .
+lory diff --staged
 
-# 4. Automatically apply suggested vulnerability fixes
+# 4. Auto-apply verified patches and retest a finding
 lory fix .
+lory retest <finding-id>
 
-# 5. Run live PTaaS Web Audit on your staging or production endpoint
+# 5. Scan a live web endpoint & generate exports / badges
 lory scan https://staging.example.com
-
-# 6. Generate a verified footer trust badge
+lory export --format pdf
 lory badge staging.example.com --style=shield --theme=dark
 ```
 
@@ -72,59 +106,13 @@ lory badge staging.example.com --style=shield --theme=dark
 
 ## Feature Matrix
 
-| Feature | Local Engine (Air-Gapped) | Lorikeet Platform Connected |
+| Capability | Local / Air-Gapped | Platform Connected |
 | :--- | :---: | :---: |
-| **AST & Pattern Matching** | [PASS] Yes | [PASS] Yes |
-| **CWE Classification** | [PASS] Yes | [PASS] Yes |
-| **Real-Time SSE Streaming** | Offline buffer | [PASS] Real-time SSE |
-| **In-Place Code Auto-Fixes** | [PASS] Built-in templates | [PASS] Lory AI Synthesized Patches |
-| **PTaaS Web Audit** | [FAIL] Requires network | [PASS] Full audit via `/ptaas/tools/scan-api.php` |
-| **Trust Badge Attestation** | Local SVG generation | [PASS] Cryptographically verified attestation |
-| **MCP Server Mode** | [PASS] Yes | [PASS] Yes |
-| **SARIF 2.1.0 Export** | [PASS] Yes | [PASS] Yes |
-
----
-
-## Command Reference Summary
-
-```text
-USAGE:
-  lory <command> [arguments] [flags]
-
-COMMANDS:
-  login                    Authenticate interactively via Talon SSO or with API key
-  logout                   Clear active session credentials
-  whoami, status           Inspect current Talon session and active token source
-  auth [login|logout|...]  Manage Lorikeet authentication state
-  review [path...]         Run Lory AI code review on files or directories
-  scan <path|url>          Review code or run PTaaS web security scan against URL
-  fix [path...]            Review code and automatically apply suggested fixes
-  diff [git-args...]       Review only changed files in current git diff
-  chat                     Start interactive security REPL session
-  retest <finding-id>      1-click replay test to verify if a patch resolved a finding
-  findings                 Stream active, verified vulnerabilities and triage state
-  export                   Generate SARIF 2.1.0, JSON, PDF, badge, or SOC 2 packs
-  badge [target]           Generate 'Secured by Lorikeet Security' badge for footers
-  token [set|clear|show]   Manage Lorikeet/Lory access token for higher rate limits
-  mcp serve                Launch Model Context Protocol stdio server for Claude Code & Cursor
-  request-review <id>      Instructions for escalating finding to Lorikeet human team
-  version                  Show CLI version information
-  help                     Show this help screen
-
-FLAGS:
-  --api-key <key>        Lorikeet API Key for headless/automated authentication
-  --port <port>          Local callback port for Talon SSO flow (default: 54321)
-  --fix                  Automatically apply suggested fixes to source files
-  --stream               Stream findings in real-time as they arrive (default: true)
-  --min-severity <level> Minimum severity to report (info, low, medium, high, critical; default: low)
-  --fail-on <level>      Exit non-zero on findings >= level (none, info, low, medium, high, critical)
-  --max-lines <lines>    Maximum source file lines to analyze per file (default: 1500)
-  --insecure             Skip TLS certificate verification on web scan / retest
-  --cached, --staged     Review staged git index changes when running lory diff
-  --base-url <url>       Lorikeet Security platform base URL (default: https://lorikeetsecurity.com)
-  --token <token>        Lory access token (or set LORIKEET_TOKEN env var)
-  --format <format>      Output format: table, text, json, mcp (review/diff/scan/findings);
-                         sarif, json, soc2, pdf, badge (export); all, html, markdown, svg (badge)
-  --output-mcp           Alias for --format mcp
-  --help, -h             Show help for the command
-```
+| **AST & Pattern Matching (25+ languages)** | ✅ Included | ✅ Included |
+| **CWE Classification & Triage** | ✅ Included | ✅ Real-time SSE |
+| **In-Place Auto-Fix (`lory fix`)** | ✅ Built-in templates | ✅ Lory AI Patches |
+| **Git Diff Review (`lory diff`)** | ✅ Included | ✅ Included |
+| **PTaaS Web Audit (`lory scan <url>`)** | — | ✅ Full web audit |
+| **Findings Stream & Retest (`findings`, `retest`)** | — | ✅ Live triage & replay |
+| **Exports (`sarif`, `json`, `pdf`, `soc2`, `badge`)** | ✅ Local SARIF/JSON/PDF/SVG | ✅ Attested packs |
+| **MCP Stdio Server (`lory mcp serve`)** | ✅ Included | ✅ Included |

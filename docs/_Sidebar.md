@@ -1,6 +1,7 @@
 ### [Lory CLI Wiki](Home)
 
-- **[Home & Quick Start](Home)**
+- **[Home & Quickstart](Home)**
+- **[Complete CLI Reference](CLI-Reference)**
 - **[Architecture & Design](Architecture)**
 - **[Authentication & Talon SSO](Authentication)**
 - **[AI Code Review](AI-Code-Review)**
@@ -11,5 +12,5 @@
 
 ---
 - [GitHub Repository](https://github.com/Lorikeet-Security/lory-cli)
-- [Official Website](https://lorikeetsecurity.com)
+- [Latest Release (v1.3.1)](https://github.com/Lorikeet-Security/lory-cli/releases/tag/v1.3.1)
 - [Trust Center](https://lorikeetsecurity.com/trust-center)
