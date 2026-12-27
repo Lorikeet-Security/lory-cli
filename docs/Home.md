@@ -41,7 +41,7 @@ go install github.com/Lorikeet-Security/lory-cli/cmd/lory@latest
 #### Verification
 ```bash
 lory version
-# Output: lory version 1.3.0 (Lorikeet Security AI Reviewer)
+# Output: lory version 1.3.1 (Lorikeet Security AI Reviewer)
 ```
 
 ---
