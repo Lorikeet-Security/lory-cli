@@ -72,8 +72,8 @@ jobs:
           context: apps/worker
           push: true
           tags: |
-            ghcr.io/lorikeetsecurity/lory-worker:latest
-            ghcr.io/lorikeetsecurity/lory-worker:${{ github.ref_name }}
+            ghcr.io/lorikeet-security/lory-worker:latest
+            ghcr.io/lorikeet-security/lory-worker:${{ github.ref_name }}
 
   release:
     name: Create GitHub Release

@@ -1,14 +1,14 @@
-### [Lory CLI Wiki](Home)
+### [Lory CLI Wiki](Home.md)
 
-- **[Home & Quickstart](Home)**
-- **[Complete CLI Reference](CLI-Reference)**
-- **[Architecture & Design](Architecture)**
-- **[Authentication & Talon SSO](Authentication)**
-- **[AI Code Review](AI-Code-Review)**
-- **[PTaaS Web Scanning](PTaaS-Web-Scanning)**
-- **[Trust Badges & Seals](Trust-Badges)**
-- **[MCP Server Integration](MCP-Integration)**
-- **[CI/CD Pipelines](CI-CD)**
+- **[Home & Quickstart](Home.md)**
+- **[Complete CLI Reference](CLI-Reference.md)**
+- **[Architecture & Design](Architecture.md)**
+- **[Authentication & Talon SSO](Authentication.md)**
+- **[AI Code Review](AI-Code-Review.md)**
+- **[PTaaS Web Scanning](PTaaS-Web-Scanning.md)**
+- **[Trust Badges & Seals](Trust-Badges.md)**
+- **[MCP Server Integration](MCP-Integration.md)**
+- **[CI/CD Pipelines](CI-CD.md)**
 
 ---
 - [GitHub Repository](https://github.com/Lorikeet-Security/lory-cli)

@@ -7,7 +7,9 @@ import (
 	"flag"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/Lorikeet-Security/lory-cli/pkg/auth"
@@ -220,9 +222,62 @@ func RunToken(args []string) error {
 	return nil
 }
 
+func parseTalonFindingRef(raw string, explicitType string) (findingID int, findingType string, displayID string, ok bool) {
+	trimmed := strings.TrimSpace(raw)
+	lower := strings.ToLower(trimmed)
+
+	if !strings.HasPrefix(trimmed, "0") {
+		if n, err := strconv.Atoi(trimmed); err == nil && n > 0 {
+			ft := strings.ToLower(strings.TrimSpace(explicitType))
+			if ft == "" {
+				ft = "pentest"
+			}
+			return n, ft, trimmed, true
+		}
+	}
+
+	for _, p := range []struct {
+		prefix string
+		ftype  string
+	}{
+		{"pentest-", "pentest"},
+		{"lory-", "lory"},
+		{"engagement-", "lory"},
+		{"asm-", "lory"},
+	} {
+		if strings.HasPrefix(lower, p.prefix) {
+			rest := strings.TrimPrefix(lower, p.prefix)
+			if n, err := strconv.Atoi(rest); err == nil && n > 0 {
+				ft := strings.ToLower(strings.TrimSpace(explicitType))
+				if ft == "" {
+					ft = p.ftype
+				}
+				return n, ft, trimmed, true
+			}
+		}
+	}
+
+	norm := strings.ToUpper(trimmed)
+	if !strings.HasPrefix(norm, "LOR-") {
+		norm = "LOR-" + norm
+	}
+	return 0, "", norm, false
+}
+
+func talonFindingDashboardURL(baseURL, findingRef string) string {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		base = client.DefaultBaseURL
+	}
+	return base + "/talon/dashboard/findings?finding=" + url.QueryEscape(findingRef)
+}
+
 func RunRequestReview(args []string) error {
 	fs := flag.NewFlagSet("request-review", flag.ContinueOnError)
 	notesFlag := fs.String("notes", "", "Additional context or developer notes for the Lorikeet assessment team")
+	baseURLFlag := fs.String("base-url", client.DefaultBaseURL, "Talon API base URL")
+	tokenFlag := fs.String("token", "", "Lorikeet/Talon API token (overrides saved token)")
+	typeFlag := fs.String("type", "", "Talon finding store type: pentest or lory")
 	if err := parseFlagsReordered(fs, args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -235,9 +290,12 @@ func RunRequestReview(args []string) error {
 		return fmt.Errorf("missing finding ID. Usage: lory request-review <finding-id> [--notes '...']")
 	}
 
-	findingID := strings.ToUpper(strings.TrimSpace(remaining[0]))
-	if !strings.HasPrefix(findingID, "LOR-") {
-		findingID = "LOR-" + findingID
+	numericID, findingType, findingID, isTalonRef := parseTalonFindingRef(remaining[0], *typeFlag)
+	dashboardURL := talonFindingDashboardURL(*baseURLFlag, findingID)
+
+	token := strings.TrimSpace(*tokenFlag)
+	if token == "" {
+		token = auth.GetToken()
 	}
 
 	tui.PrintBanner()
@@ -246,9 +304,39 @@ func RunRequestReview(args []string) error {
 	if *notesFlag != "" {
 		fmt.Printf("• Notes:       %s\n", *notesFlag)
 	}
+	fmt.Printf("• Talon URL:   %s%s%s\n", tui.ColorCyan, dashboardURL, tui.ColorReset)
 	fmt.Println()
-	fmt.Println("Escalating findings to Lorikeet's human security team is not available from this CLI endpoint yet.")
-	fmt.Printf("Please submit or escalate %s via the Talon web dashboard:\n  %shttps://lorikeetsecurity.com/talon/dashboard%s\n\n", findingID, tui.ColorCyan, tui.ColorReset)
 
-	return fmt.Errorf("human review escalation for %s requires the Talon web dashboard (https://lorikeetsecurity.com/talon/dashboard)", findingID)
+	if token != "" && isTalonRef {
+		loryCli := client.NewLoryClient(*baseURLFlag, token)
+		res, err := loryCli.RequestRetest(context.Background(), numericID, findingType, *notesFlag)
+		if err != nil {
+			fmt.Printf("%s✗ Talon escalation request failed:%s %v\n", tui.ColorRed, tui.ColorReset, err)
+			fmt.Printf("You can also review or escalate %s directly in Talon:\n  %s%s%s\n\n", findingID, tui.ColorCyan, dashboardURL, tui.ColorReset)
+			return err
+		}
+
+		if res.AlreadyOpen {
+			fmt.Printf("%s• Open review/retest request already exists%s (Request #%d, Status: %s)\n", tui.ColorYellow, tui.ColorReset, res.RequestID, res.Status)
+		} else {
+			fmt.Printf("%s✔ Submitted review/retest request #%d%s (Status: %s)\n", tui.ColorGreen, res.RequestID, tui.ColorReset, res.Status)
+		}
+		if res.FindingTitle != "" {
+			fmt.Printf("  Finding: %s\n", res.FindingTitle)
+		}
+		if res.Message != "" {
+			fmt.Printf("  %s\n", res.Message)
+		}
+		fmt.Println()
+		return nil
+	}
+
+	if token == "" {
+		fmt.Println("No Talon access token configured. Run 'lory login' or 'lory token set <token>' to submit requests from the CLI.")
+	} else {
+		fmt.Printf("Finding %s is a local CLI finding ID; Talon MCP retest/review requests require a Talon finding ID (e.g. pentest-42 or 42).\n", findingID)
+	}
+	fmt.Printf("Please submit or escalate %s via the Talon web dashboard:\n  %s%s%s\n\n", findingID, tui.ColorCyan, dashboardURL, tui.ColorReset)
+
+	return fmt.Errorf("human review escalation for %s requires an authenticated Talon finding ID or the Talon web dashboard (%s)", findingID, dashboardURL)
 }
