@@ -108,11 +108,11 @@ lory badge staging.example.com --style=shield --theme=dark
 
 | Capability | Local / Air-Gapped | Platform Connected |
 | :--- | :---: | :---: |
-| **AST & Pattern Matching (25+ languages)** | ✅ Included | ✅ Included |
-| **CWE Classification & Triage** | ✅ Included | ✅ Real-time SSE |
-| **In-Place Auto-Fix (`lory fix`)** | ✅ Built-in templates | ✅ Lory AI Patches |
-| **Git Diff Review (`lory diff`)** | ✅ Included | ✅ Included |
-| **PTaaS Web Audit (`lory scan <url>`)** | — | ✅ Full web audit |
-| **Findings Stream & Retest (`findings`, `retest`)** | — | ✅ Live triage & replay |
-| **Exports (`sarif`, `json`, `pdf`, `soc2`, `badge`)** | ✅ Local SARIF/JSON/PDF/SVG | ✅ Attested packs |
-| **MCP Stdio Server (`lory mcp serve`)** | ✅ Included | ✅ Included |
+| **AST & Pattern Matching (25+ languages)** | Included | Included |
+| **CWE Classification & Triage** | Included | Real-time SSE |
+| **In-Place Auto-Fix (`lory fix`)** | Built-in templates | Lory AI Patches |
+| **Git Diff Review (`lory diff`)** | Included | Included |
+| **PTaaS Web Audit (`lory scan <url>`)** | — | Full web audit |
+| **Findings Stream & Retest (`findings`, `retest`)** | — | Live triage & replay |
+| **Exports (`sarif`, `json`, `pdf`, `soc2`, `badge`)** | Local SARIF/JSON/PDF/SVG | Attested packs |
+| **MCP Stdio Server (`lory mcp serve`)** | Included | Included |
