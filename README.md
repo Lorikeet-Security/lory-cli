@@ -25,7 +25,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/demo/demo.gif" alt="lory review finding hardcoded secrets and command injection in a sample app" width="820" />
+  <img src="docs/demo/demo-v130.gif" alt="lory CLI v1.3.0 help, commands, and flags" width="820" />
 </p>
 
 ---
