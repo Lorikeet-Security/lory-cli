@@ -72,7 +72,7 @@ func RunExport(args []string) error {
 			badgeOpts.Status = "VERIFIED"
 			badgeOpts.Score = 100
 		} else {
-			badgeOpts.Status = "ATTENDED"
+			badgeOpts.Status = "AUDITED"
 			badgeOpts.Score = 90
 		}
 		outputBytes = []byte(badge.GenerateSVG(badgeOpts))

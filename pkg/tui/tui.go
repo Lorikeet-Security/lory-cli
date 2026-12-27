@@ -6,7 +6,6 @@ import (
 	"regexp"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/Lorikeet-Security/lory-cli/pkg/types"
 )
@@ -108,6 +107,8 @@ func Style(code, text string) string {
 	}
 	return code + text + ansiReset
 }
+
+var ansiEscape = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 
 // StripANSI removes ANSI escape sequences from s.
 func StripANSI(s string) string {
@@ -308,82 +309,4 @@ func SpinWhile(msg string, fn func()) {
 			fmt.Printf("\r%s%s%s %s", cCyan, frames[i%len(frames)], cReset, msg)
 		}
 	}
-}
-
-// TalonFreeSignupURL is where unauthenticated users are sent to open a $0 Talon workspace.
-const TalonFreeSignupURL = "https://lorikeetsecurity.com/talon/signup?tier=free"
-
-var ansiEscape = regexp.MustCompile(`\x1b\[[0-9;]*m`)
-
-// visibleWidth is the number of terminal columns s occupies once ANSI colour codes are removed.
-func visibleWidth(s string) int {
-	return utf8.RuneCountInString(ansiEscape.ReplaceAllString(s, ""))
-}
-
-// plgUpsellLines returns the content rows of the upsell box, without borders.
-func plgUpsellLines(findingCount int, isAuthed bool) []string {
-	cBold := Color(ansiBold)
-	cWhite := Color(ansiWhite)
-	cYellow := Color(ansiYellow)
-	cGreen := Color(ansiGreen)
-	cCyan := Color(ansiCyan)
-	cReset := Color(ansiReset)
-
-	header := "  " + cBold + cWhite + "LORIKEET TALON PTaaS" + cReset + " - Automated Security & Auditor Attestation"
-	lines := []string{header, ""}
-
-	switch {
-	case !isAuthed:
-		lines = append(lines,
-			"  * "+cBold+"1-Click GitHub PR Fixes"+cReset+": Automatically open verified remediation PRs",
-			"  * "+cBold+"99.8% Human Attestation"+cReset+": OSCP-signed letters for SOC 2 & ISO 27001",
-			"  * "+cBold+"Continuous MCP Sync"+cReset+": Stream real-time findings to Cursor & Claude Code",
-			"",
-			"  "+cYellow+"Connect your free workspace (no credit card):"+cReset,
-			"    $ "+cGreen+"lory login"+cReset,
-			"    or sign up at: "+cCyan+TalonFreeSignupURL+cReset,
-		)
-	case findingCount > 0:
-		lines = append(lines,
-			"  * "+cBold+"Sync to Dashboard"+cReset+": View full finding AST & attack graphs online",
-			"  * "+cBold+"Request Human Retest"+cReset+": Run "+cCyan+"lory request-review <id>"+cReset+" for senior triage",
-			"  * "+cBold+"Full PTaaS Programs"+cReset+": Continuous Lory AI starting at $165/mo",
-			"",
-			"  Manage findings online: "+cCyan+"https://lorikeetsecurity.com/talon/dashboard"+cReset,
-		)
-	default:
-		lines = append(lines,
-			"  * "+cGreen+"Clean Code Audit!"+cReset+" Embed a live verified security badge in README:",
-			"    $ "+cGreen+"lory badge markdown"+cReset,
-			"  * Add continuous blocking gates in GitHub Actions:",
-			"    See: "+cCyan+"https://lorikeetsecurity.com/talon/dashboard/mcp-docs"+cReset,
-		)
-	}
-	return lines
-}
-
-// RenderPLGUpsell outputs a high-converting terminal attribution box upon scan completion.
-// Each row is padded to the widest row's visible width so the right border lines up.
-func RenderPLGUpsell(findingCount int, isAuthed bool, target string) {
-	lines := plgUpsellLines(findingCount, isAuthed)
-	cCyan := Color(ansiCyan)
-	cReset := Color(ansiReset)
-
-	inner := 0
-	for _, l := range lines {
-		if w := visibleWidth(l); w > inner {
-			inner = w
-		}
-	}
-	inner += 2
-
-	border := cCyan + "+" + strings.Repeat("-", inner) + "+" + cReset
-
-	fmt.Println()
-	fmt.Println(border)
-	for _, l := range lines {
-		pad := strings.Repeat(" ", inner-visibleWidth(l))
-		fmt.Printf("%s|%s%s%s%s|%s\n", cCyan, cReset, l, pad, cCyan, cReset)
-	}
-	fmt.Printf("%s\n\n", border)
 }

@@ -23,7 +23,10 @@ if curl -fsSL "$BIN_URL" -o "$TMP_FILE" 2>/dev/null && [ -s "$TMP_FILE" ]; then
 elif command -v go >/dev/null 2>&1; then
   echo "Prebuilt binary not found on GitHub release; building with Go..."
   if go install "github.com/${REPO}@latest" 2>/dev/null; then
-    GOBIN="$(go env GOPATH)/bin"
+    GOBIN="$(go env GOBIN)"
+    if [ -z "$GOBIN" ]; then
+      GOBIN="$(go env GOPATH)/bin"
+    fi
     if [ -f "${GOBIN}/lory-cli" ]; then
       cp "${GOBIN}/lory-cli" "$TMP_FILE"
     elif [ -f "${GOBIN}/lory" ]; then

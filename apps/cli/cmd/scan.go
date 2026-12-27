@@ -188,16 +188,6 @@ func RunScan(args []string) error {
 			if res.Score >= 70 {
 				fmt.Printf("%s[Lorikeet Trust Badge]%s Assessment complete (%d/100). Run %s`lory badge %s`%s to generate your verified footer badge.\n", tui.ColorCyan, tui.ColorReset, res.Score, tui.ColorBold, res.Target, tui.ColorReset)
 			}
-
-			findingCount := 0
-			for _, cat := range res.Categories {
-				for _, chk := range cat.Checks {
-					if chk.Status == "fail" || chk.Status == "warn" {
-						findingCount++
-					}
-				}
-			}
-			tui.RenderPLGUpsell(findingCount, token != "", target)
 		}
 
 		severities := make([]types.Severity, 0)

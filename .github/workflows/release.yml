@@ -75,19 +75,30 @@ jobs:
             ghcr.io/lorikeetsecurity/lory-worker:latest
             ghcr.io/lorikeetsecurity/lory-worker:${{ github.ref_name }}
 
-  publish-npm:
-    name: Publish NPM CLI Package
+  release:
+    name: Create GitHub Release
+    needs: build-binaries
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      - name: Download Binary Artifacts
+        uses: actions/download-artifact@v4
         with:
-          node-version: '20'
-          registry-url: 'https://registry.npmjs.org'
+          path: dist
+          merge-multiple: true
 
-      - name: Publish @lorikeetsecurity/lory
-        run: |
-          echo "//registry.npmjs.org/:_authToken=${{ secrets.NPM_TOKEN }}" > ~/.npmrc
-          npm publish --access public apps/cli || true
+      - name: Generate Checksums
+        working-directory: dist
+        run: sha256sum lory-* > checksums.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/lory-linux-amd64
+            dist/lory-linux-arm64
+            dist/lory-darwin-amd64
+            dist/lory-darwin-arm64
+            dist/lory-windows-amd64.exe
+            dist/checksums.txt

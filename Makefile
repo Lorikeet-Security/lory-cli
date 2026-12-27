@@ -18,4 +18,4 @@ test:
 	go test -v ./...
 
 clean:
-	@rm -f $(BINARY_NAME)
+	@rm -f $(BINARY_NAME) $(BINARY_NAME)-*

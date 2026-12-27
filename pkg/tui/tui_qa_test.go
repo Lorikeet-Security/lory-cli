@@ -157,7 +157,6 @@ func TestTUI_NonInteractiveNoColorAndNoSleep(t *testing.T) {
 		tui.PrintBanner()
 		tui.Spin("Checking...", 5*time.Second)
 		tui.SpinWhile("Running task", func() {})
-		tui.RenderPLGUpsell(1, false, "target")
 	})
 	elapsed := time.Since(start)
 	if elapsed > 200*time.Millisecond {

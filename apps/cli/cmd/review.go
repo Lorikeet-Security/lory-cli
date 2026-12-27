@@ -144,7 +144,6 @@ func RunReview(args []string) error {
 		} else if totalFindings > 0 {
 			fmt.Printf("%sTip:%s Run with %s--fix%s to apply Lory's quick fixes directly to your code.\n\n", tui.ColorCyan, tui.ColorReset, tui.ColorYellow, tui.ColorReset)
 		}
-		tui.RenderPLGUpsell(totalFindings, token != "", targets[0])
 	}
 
 	if len(targetErrs) > 0 {

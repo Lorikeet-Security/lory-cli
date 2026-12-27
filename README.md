@@ -28,11 +28,6 @@
   <img src="docs/demo/demo.gif" alt="lory review finding hardcoded secrets and command injection in a sample app" width="820" />
 </p>
 
-<p align="center">
-  <strong><a href="https://lorikeetsecurity.com/talon/signup?tier=free&utm_source=github&utm_medium=readme&utm_campaign=lory-cli">Get a free Talon workspace</a></strong> (no credit card) &middot;
-  <a href="#model-context-protocol-mcp-setup">Connect Talon MCP to Claude Code or Cursor</a>
-</p>
-
 ---
 
 ## Overview

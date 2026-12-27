@@ -34,6 +34,8 @@ curl -fsSL https://lorikeetsecurity.com/install.sh | bash
 #### Via Go Compiler
 ```bash
 go install github.com/Lorikeet-Security/lory-cli@latest
+# Or install the `lory` binary name directly:
+go install github.com/Lorikeet-Security/lory-cli/cmd/lory@latest
 ```
 
 #### Verification
