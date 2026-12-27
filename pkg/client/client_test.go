@@ -9,7 +9,7 @@ import (
 )
 
 func TestUserAgent(t *testing.T) {
-	expected := "Lorikeet-Lory-CLI/1.3.0"
+	expected := "Lorikeet-Lory-CLI/1.3.1"
 	if UserAgent != expected {
 		t.Errorf("expected UserAgent %q, got %q", expected, UserAgent)
 	}
